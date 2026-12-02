@@ -543,6 +543,7 @@ function splitParts(full) {
 // 把后端结构化状态 + 剧情中的关键物件块渲染进左侧面板
 function renderStatus(status, objects) {
   if (!status && !objects) return;
+  const storedItems = document.getElementById("cold-items");
   statusBodyEl.innerHTML = "";
   for (const line of (status || "").split("\n")) {
     const t = line.trim();
@@ -560,14 +561,24 @@ function renderStatus(status, objects) {
     statusBodyEl.appendChild(row);
   }
   renderObjects(objects);
+  if (storedItems) statusBodyEl.appendChild(storedItems);
   statusPanel.classList.remove("empty");
 }
 
+function displayedStatusFields() {
+  const fields = currentStoryCard?.status_fields || [];
+  const keys = currentStoryCard?.status_panel_fields;
+  if (!keys) return fields;
+  const byKey = new Map(fields.map((field) => [field.key, field]));
+  return keys.map((key) => byKey.get(key)).filter(Boolean);
+}
+
 function statusTextFromCharacterState(state) {
-  if (!state || !Object.keys(state).length) return "";
-  const fields = (currentStoryCard?.status_fields || []).map(({ key, label }) => [key, label]);
-  return fields
-    .map(([key, label]) => state[key] ? `${label}：${state[key]}` : "")
+  return displayedStatusFields()
+    .map(({ key, label, initial }) => {
+      const value = state?.[key] || (currentStoryCard?.status_panel_fields ? initial : "");
+      return value ? `${label}：${value}` : "";
+    })
     .filter(Boolean)
     .join("\n");
 }
@@ -606,24 +617,27 @@ function renderObjects(objects) {
   }
 }
 
-// 冷物品折叠区：后端结构化库里 hot=false 的物品，收进「其他随身物 (N)」折叠块。
-// 热物品来自结构化状态与《物件》，这里补充不在当前场景中的冷物品。
-function renderColdItems(inventory) {
+// 折叠区补充冷物品，以及状态栏未展示的持有物品。
+function renderOtherItems(inventory) {
   // 先清掉旧的折叠区，避免重复
   const old = document.getElementById("cold-items");
   if (old) old.remove();
-  const cold = (inventory || []).filter((it) => it && !it.hot);
-  if (!cold.length) return;
+  const shownLabels = new Set(displayedStatusFields().map(({ label }) => label));
+  const hiddenKinds = new Set((currentStoryCard?.status_fields || [])
+    .filter(({ kind, label }) => (kind === "resources" || kind === "equipment") && !shownLabels.has(label))
+    .map(({ label }) => label));
+  const items = (inventory || []).filter((it) => it && (!it.hot || hiddenKinds.has(it.kind)));
+  if (!items.length) return;
   if (statusPanel.classList.contains("empty")) statusPanel.classList.remove("empty");
 
   const details = document.createElement("details");
   details.id = "cold-items";
   details.className = "cold-items";
   const summary = document.createElement("summary");
-  summary.textContent = `其他随身物 (${cold.length})`;
+  summary.textContent = `其他随身物 (${items.length})`;
   details.appendChild(summary);
 
-  for (const it of cold) {
+  for (const it of items) {
     const row = document.createElement("div");
     row.className = "obj-row cold";
     const head = it.attrs ? `${it.name}（${it.attrs}）` : it.name;
@@ -689,7 +703,7 @@ async function narrate(url, options = {}, pendingAction = null) {
     });
     // 流结束：状态只采用状态校准 Agent写入后端的结构化快照。
     if (done && done.character_state) renderCharacterState(done.character_state);
-    if (done && done.inventory) renderColdItems(done.inventory);
+    if (done && done.inventory) renderOtherItems(done.inventory);
     if (done && done.world_state) renderConstraint(done.world_state);
     if (done && done.director_state) renderDirector(done.director_state, done.character_state?.turn || 0);
     if (done && Number.isInteger(done.turn)) saveTurn = done.turn;
@@ -762,7 +776,7 @@ async function loadGame(sid, name) {
     }
     // 旧正文中的状态面板不具备写入权，重放后再次应用权威状态快照。
     renderCharacterState(data.character_state);
-    if (data.inventory) renderColdItems(data.inventory);
+    if (data.inventory) renderOtherItems(data.inventory);
     closeDrawer();
     // 空局（尚未落笔）：直接让 AI 生成开场，而不是停在占位文字上
     if (data.active_run) {

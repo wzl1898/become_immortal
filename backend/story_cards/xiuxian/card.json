@@ -1,10 +1,11 @@
 {
   "id": "xiuxian",
-  "version": 1,
+  "version": 2,
   "name": "问道 · 玄苍大陆",
   "genre": "修仙",
   "description": "从白石村的凡人生活出发，在既定世界中寻找机缘，走出自己的修行之路。",
   "default_save_name": "无名修士",
+  "status_panel_fields": ["cultivation", "artifacts", "cultivation_arts"],
   "status_fields": [
     {
       "key": "realm",
@@ -46,6 +47,12 @@
       "key": "artifacts",
       "label": "法宝",
       "kind": "equipment",
+      "initial": "无"
+    },
+    {
+      "key": "cultivation_arts",
+      "label": "功法",
+      "kind": "text",
       "initial": "无"
     }
   ],

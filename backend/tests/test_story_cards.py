@@ -83,11 +83,51 @@ class StoryCardTests(unittest.TestCase):
             "condition": "无伤",
             "resources": "铜钱三百文",
             "artifacts": "无",
+            "cultivation_arts": "无",
         })
+        self.assertEqual(game.get_story_card_info(xiuxian)["status_panel_fields"], [
+            "cultivation", "artifacts", "cultivation_arts",
+        ])
 
         orbital = self.create("orbital")
         self.assertEqual(game.get_character_state(orbital)["role"], "初级维修员")
         self.assertEqual(game.get_character_state(orbital)["health"], "良好")
+
+    def test_legacy_xiuxian_save_can_record_an_art_and_keep_plot_items(self):
+        legacy = story_cards.get("xiuxian")
+        legacy["version"] = 1
+        legacy.pop("status_panel_fields")
+        legacy["status_fields"] = [
+            field for field in legacy["status_fields"]
+            if field["key"] != "cultivation_arts"
+        ]
+        sid = store.create("旧档", [], "card-test", story_card=legacy)
+        quote = "道人把《引气诀》的一层口诀传给了你。"
+        narration = f"{quote}\n《物件》\n旧铜印（边角磨损）——道人持有\n《/物件》"
+
+        async def complete(messages, **kwargs):
+            self.assertEqual(kwargs["request_type"], "state_reconcile")
+            self.assertIn('"cultivation_arts":"功法"', messages[-1]["content"])
+            return json.dumps({
+                "updates": {"cultivation_arts": "引气诀（已取得一层口诀）"},
+                "evidence": {"cultivation_arts": quote},
+            }, ensure_ascii=False)
+
+        with patch.object(game, "complete_chat", complete), patch.object(
+            game, "_schedule_memory_extraction"
+        ), patch.object(game, "_schedule_director_audit"), patch.object(
+            game, "_schedule_narrative_observer"
+        ):
+            asyncio.run(game.commit(sid, None, narration))
+
+        game._CACHE.clear()
+        data = self.client.get(f"/api/load?sid={sid}", headers=self.headers).json()
+        self.assertEqual(data["story_card"]["status_panel_fields"], [
+            "cultivation", "artifacts", "cultivation_arts",
+        ])
+        self.assertEqual(data["character_state"]["cultivation_arts"], "引气诀（已取得一层口诀）")
+        self.assertIn("旧铜印", {item["name"] for item in data["inventory"]})
+        self.assertEqual(store.load(sid)["story_card"], legacy)
 
     def test_world_and_reward_candidates_are_isolated(self):
         a, b = self.create("xiuxian"), self.create("orbital")

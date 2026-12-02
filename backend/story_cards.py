@@ -71,6 +71,14 @@ def validate(card: dict) -> None:
         require(isinstance(field.get("initial"), str), "状态字段必须有初始文本")
         keys.add(key)
         labels.add(label)
+    if (panel_fields := card.get("status_panel_fields")) is not None:
+        require(
+            isinstance(panel_fields, list)
+            and bool(panel_fields)
+            and all(isinstance(key, str) and key in keys for key in panel_fields)
+            and len(set(panel_fields)) == len(panel_fields),
+            "状态栏字段重复或无效",
+        )
     world = card.get("world")
     require(isinstance(world, dict) and bool(world.get("name")), "缺少世界名称")
     ids = {}
@@ -265,9 +273,21 @@ def get(card_id: str = DEFAULT_CARD_ID) -> dict:
     return copy.deepcopy(_CARDS[card_id])
 
 
+def _status_fields(card: dict) -> list[dict]:
+    fields = card["status_fields"]
+    if card["id"] == "xiuxian" and card["version"] == 1:
+        # Extend the field contract of old saves without rewriting their world snapshots.
+        art = next(
+            field for field in _CARDS["xiuxian"]["status_fields"]
+            if field["key"] == "cultivation_arts"
+        )
+        return [*fields, {**art, "initial": "未记录"}]
+    return fields
+
+
 def public(card: dict) -> dict:
     """Only player-facing metadata; never reveal the full world or hidden facts."""
-    return {
+    result = {
         key: copy.deepcopy(card[key])
         for key in (
             "id",
@@ -276,9 +296,15 @@ def public(card: dict) -> dict:
             "genre",
             "description",
             "default_save_name",
-            "status_fields",
         )
     }
+    result["status_fields"] = copy.deepcopy(_status_fields(card))
+    panel_fields = card.get("status_panel_fields")
+    if card["id"] == "xiuxian" and card["version"] == 1:
+        panel_fields = _CARDS["xiuxian"]["status_panel_fields"]
+    if panel_fields is not None:
+        result["status_panel_fields"] = list(panel_fields)
+    return result
 
 
 def list_cards() -> list[dict]:
@@ -288,7 +314,7 @@ def list_cards() -> list[dict]:
 def field_labels(card: dict | None = None) -> tuple:
     return tuple(
         (field["key"], field["label"])
-        for field in (card or _CARDS[DEFAULT_CARD_ID])["status_fields"]
+        for field in _status_fields(card or _CARDS[DEFAULT_CARD_ID])
     )
 
 
