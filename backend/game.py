@@ -105,25 +105,27 @@ INQUIRY_MAX_TOKENS = int(os.getenv("INQUIRY_MAX_TOKENS", "350"))
 DIRECTOR_SKELETON_MAX_TOKENS = int(os.getenv("DIRECTOR_SKELETON_MAX_TOKENS", "600"))
 DIRECTOR_LLM_CONFIG = config_from_env("DIRECTOR_LLM")
 DIRECTOR_CAUSAL_LLM_CONFIG = replace(DIRECTOR_LLM_CONFIG, timeout_seconds=None)
-STATE_RECONCILE_LLM_CONFIG = replace(
-    config_from_env("STATE_RECONCILE_LLM"),
-    protocol=os.getenv("STATE_RECONCILE_LLM_PROTOCOL", "anthropic").strip().lower(),
-    base_url=os.getenv(
-        "STATE_RECONCILE_LLM_BASE_URL",
-        os.getenv("ANTHROPIC_BASE_URL", "https://api.anthropic.com/v1"),
-    ).rstrip("/"),
-    api_key=os.getenv(
-        "STATE_RECONCILE_LLM_API_KEY",
-        os.getenv(
-            "ANTHROPIC_API_KEY",
+STATE_RECONCILE_LLM_CONFIG = config_from_env("STATE_RECONCILE_LLM")
+if not os.getenv("STORY_PUBLIC_ORIGIN", "").strip():
+    STATE_RECONCILE_LLM_CONFIG = replace(
+        STATE_RECONCILE_LLM_CONFIG,
+        protocol=os.getenv("STATE_RECONCILE_LLM_PROTOCOL", "anthropic").strip().lower(),
+        base_url=os.getenv(
+            "STATE_RECONCILE_LLM_BASE_URL",
+            os.getenv("ANTHROPIC_BASE_URL", "https://api.anthropic.com/v1"),
+        ).rstrip("/"),
+        api_key=os.getenv(
+            "STATE_RECONCILE_LLM_API_KEY",
             os.getenv(
-                "ANTHROPIC_AUTH_TOKEN",
-                os.getenv("CLAUDE_API_KEY", os.getenv("CLAUDE_OPUS_API_KEY", "")),
+                "ANTHROPIC_API_KEY",
+                os.getenv(
+                    "ANTHROPIC_AUTH_TOKEN",
+                    os.getenv("CLAUDE_API_KEY", os.getenv("CLAUDE_OPUS_API_KEY", "")),
+                ),
             ),
         ),
-    ),
-    model=os.getenv("STATE_RECONCILE_LLM_MODEL", "claude-3-5-haiku-latest"),
-)
+        model=os.getenv("STATE_RECONCILE_LLM_MODEL", "claude-3-5-haiku-latest"),
+    )
 _CAUSAL_TASKS: dict[str, asyncio.Task] = {}
 _NEXT_EVENT_TASKS: dict[str, asyncio.Task] = {}
 

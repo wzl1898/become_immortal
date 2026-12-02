@@ -120,16 +120,27 @@ storyCardForm.addEventListener("submit", async (event) => {
 
 const USER_ID_KEY = "become-immortal-user-id";
 let currentUserId = "";
+let hosted = false;
+let registering = false;
+let debugEnabled = true;
+const userSubmit = document.getElementById("user-submit");
+const passwordInput = document.getElementById("user-password");
+const inviteInput = document.getElementById("user-invite");
+const registerToggle = document.getElementById("user-register-toggle");
 
 function renderCurrentUser() {
   userBtn.textContent = currentUserId;
-  userBtn.title = `当前 userid：${currentUserId}。点击切换`;
+  userBtn.title = hosted ? `当前账号：${currentUserId}。点击退出` : `当前 userid：${currentUserId}。点击切换`;
 }
 
-function apiFetch(url, options = {}) {
+async function apiFetch(url, options = {}) {
   const headers = new Headers(options.headers || {});
-  headers.set("X-User-ID", currentUserId);
-  return fetch(url, { ...options, headers });
+  if (!hosted) headers.set("X-User-ID", currentUserId);
+  const response = await fetch(url, { ...options, headers });
+  if (hosted && response.status === 401 && !url.startsWith("/api/auth/")) {
+    window.location.reload();
+  }
+  return response;
 }
 
 function validUserId(value) {
@@ -431,7 +442,7 @@ function renderAgentTraces() {
 }
 
 async function refreshAgentTraces() {
-  if (!sessionId || traceRefreshActive) return;
+  if (!debugEnabled || !sessionId || traceRefreshActive) return;
   traceRefreshActive = true;
   const sid = sessionId;
   try {
@@ -726,6 +737,24 @@ async function narrate(url, options = {}, pendingAction = null) {
 }
 
 // ---- 游戏生命周期 ----
+function openNarrative(sid) {
+  return narrate("/api/opening", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      sid,
+      client_request_id: requestId(),
+      base_turn: saveTurn,
+      base_version: saveVersion,
+    }),
+  });
+}
+
+function requestId() {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
 async function newGame(storyCardId) {
   setBusy(true);
   let created = false;
@@ -746,8 +775,7 @@ async function newGame(storyCardId) {
     renderConstraint(data.world_state);
     saveTurn = Number(data.turns) || 0;
     saveVersion = Number(data.version) || 0;
-    const requestId = crypto.randomUUID();
-    await narrate(`/api/opening?sid=${sessionId}&client_request_id=${encodeURIComponent(requestId)}&base_turn=${saveTurn}&base_version=${saveVersion}`);
+    await openNarrative(sessionId);
   } catch (e) {
     if (!created) storyCardError.textContent = `创建失败：${e.message}`;
     // narrate displays generation errors; the new save remains available to retry.
@@ -792,8 +820,7 @@ async function loadGame(sid, name) {
         if (pending?.text) input.value = pending.text;
       }
     } else if (!data.transcript.length) {
-      const requestId = crypto.randomUUID();
-      await narrate(`/api/opening?sid=${sid}&client_request_id=${encodeURIComponent(requestId)}&base_turn=${saveTurn}&base_version=${saveVersion}`);
+      await openNarrative(sid);
     }
   } catch (e) {
     addBlock("error", `【出错】${e.message}`);
@@ -816,7 +843,7 @@ form.addEventListener("submit", async (e) => {
       body: JSON.stringify({
         sid: sessionId,
         text,
-        client_request_id: crypto.randomUUID(),
+        client_request_id: requestId(),
         base_turn: saveTurn,
         base_version: saveVersion,
       }),
@@ -1732,6 +1759,7 @@ function renderLLMMetrics(items, stats) {
 }
 
 async function refreshLLMMetrics({ quiet = false } = {}) {
+  if (!debugEnabled) return;
   if (!sessionId) return;
   try {
     const [data, stats] = await Promise.all([
@@ -1771,6 +1799,17 @@ llmDrawer.querySelector(".drawer-mask").addEventListener("click", closeLLMDrawer
 
 // ---- 启动：有存档则续上最近一局，否则开新局 ----
 async function switchUser() {
+  if (hosted) {
+    userBtn.disabled = true;
+    try {
+      await fetchJSON("/api/auth/logout", { method: "POST" });
+      window.location.reload();
+    } catch (error) {
+      addBlock("error", `【退出失败】${error.message}`);
+      userBtn.disabled = false;
+    }
+    return;
+  }
   if (busy) return;
   sessionId = null;
   applyStoryCard(null);
@@ -1801,34 +1840,103 @@ async function boot(saves) {
   await openStoryCards();
 }
 
+function configureUserForm() {
+  document.getElementById("user-id-label").textContent = hosted ? "用户名" : "User ID";
+  userIdInput.placeholder = hosted ? "输入用户名" : "输入 userid";
+  document.getElementById("password-label").classList.toggle("hidden", !hosted);
+  passwordInput.classList.toggle("hidden", !hosted);
+  passwordInput.required = hosted;
+  passwordInput.autocomplete = registering ? "new-password" : "current-password";
+  passwordInput.minLength = registering ? 10 : 0;
+  document.getElementById("invite-label").classList.toggle("hidden", !registering);
+  inviteInput.classList.toggle("hidden", !registering);
+  inviteInput.required = registering;
+  registerToggle.classList.toggle("hidden", !hosted);
+  registerToggle.textContent = registering ? "返回登录" : "使用邀请码注册";
+  userSubmit.textContent = hosted ? (registering ? "注册并进入" : "登录") : "进入";
+}
+
+async function openAccount(account) {
+  currentUserId = account.username;
+  debugEnabled = Boolean(account.is_admin);
+  for (const element of document.querySelectorAll("[data-debug]")) {
+    element.classList.toggle("hidden", !debugEnabled);
+  }
+  const saves = await fetchSaves();
+  renderCurrentUser();
+  userGate.classList.add("hidden");
+  appEl.classList.remove("locked");
+  await boot(saves);
+}
+
 userForm.addEventListener("submit", async (event) => {
   event.preventDefault();
-  const nextUserId = userIdInput.value.trim();
-  if (!validUserId(nextUserId)) {
+  const username = userIdInput.value.trim();
+  if (!hosted && !validUserId(username)) {
     userError.textContent = "请输入 1–64 位 userid，仅可使用字母、数字及 . _ % ~ -";
     userIdInput.focus();
     return;
   }
   userError.textContent = "";
-  const submit = userForm.querySelector("button[type=submit]");
-  submit.disabled = true;
-  currentUserId = nextUserId;
+  userSubmit.disabled = true;
   try {
-    const saves = await fetchSaves();
-    localStorage.setItem(USER_ID_KEY, currentUserId);
-    renderCurrentUser();
-    userGate.classList.add("hidden");
-    appEl.classList.remove("locked");
-    await boot(saves);
+    if (hosted) {
+      const body = { username, password: passwordInput.value };
+      if (registering) body.invite = inviteInput.value.trim();
+      const data = await fetchJSON(registering ? "/api/auth/register" : "/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      passwordInput.value = "";
+      inviteInput.value = "";
+      if (location.hash) history.replaceState(null, "", `${location.pathname}${location.search}`);
+      await openAccount(data.user);
+    } else {
+      await openAccount({ username, is_admin: true });
+      localStorage.setItem(USER_ID_KEY, username);
+    }
   } catch (error) {
     currentUserId = "";
     userError.textContent = error.message;
   } finally {
-    submit.disabled = false;
+    userSubmit.disabled = false;
   }
 });
 
-userIdInput.value = localStorage.getItem(USER_ID_KEY) || "";
+registerToggle.addEventListener("click", () => {
+  registering = !registering;
+  userError.textContent = "";
+  configureUserForm();
+  userIdInput.focus();
+});
+
+async function restoreAccount() {
+  try {
+    const data = await fetchJSON("/api/auth/session");
+    hosted = data.mode === "hosted";
+    if (hosted && data.user) {
+      await openAccount(data.user);
+      return;
+    }
+    if (hosted) {
+      const invite = new URLSearchParams(location.hash.slice(1)).get("invite");
+      if (invite) {
+        registering = true;
+        inviteInput.value = invite;
+        history.replaceState(null, "", `${location.pathname}${location.search}`);
+      }
+    } else {
+      userIdInput.value = localStorage.getItem(USER_ID_KEY) || "";
+    }
+    configureUserForm();
+    userSubmit.disabled = false;
+    userIdInput.focus();
+  } catch (error) {
+    userError.textContent = `无法连接游戏服务，请刷新重试。${error.message}`;
+  }
+}
+
 userBtn.addEventListener("click", switchUser);
-userIdInput.focus();
+restoreAccount();
 setInterval(refreshAgentTraces, 600);

@@ -24,11 +24,11 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class CLITest(unittest.TestCase):
-    def test_all_public_api_functions_have_commands(self):
+    def test_all_game_api_functions_have_commands(self):
         actual = {
             (method, route.path)
             for route in main.app.routes
-            if getattr(route, "path", "").startswith("/api/")
+            if getattr(route, "path", "").startswith("/api/") and not route.path.startswith("/api/auth/")
             for method in route.methods
         }
         self.assertEqual(actual, set(cli.ENDPOINTS.values()) | cli.API_ALIASES)

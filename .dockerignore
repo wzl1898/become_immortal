@@ -1,0 +1,10 @@
+**
+!requirements.txt
+!alembic.ini
+!backend/
+!backend/**
+backend/data/
+backend/tests/
+**/__pycache__/
+!frontend/
+!frontend/**

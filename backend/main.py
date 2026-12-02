@@ -2,7 +2,7 @@
 
 接口：
 - POST /api/new                 新建一局，返回 {session_id}
-- GET  /api/opening?sid=...      SSE 流式返回开场叙事
+- POST /api/opening             SSE 流式返回开场叙事
 - POST /api/action              SSE 流式返回玩家行动后的剧情
 - GET  /api/saves               列出所有存档摘要
 - GET  /api/load?sid=...         读档，返回完整剧情用于重放
@@ -16,20 +16,25 @@
 """
 
 import asyncio
+from datetime import timedelta
 import inspect
 import json
 import os
-import re
 
 from dotenv import load_dotenv
 
 load_dotenv()
 
-from fastapi import FastAPI, Header, HTTPException, Request  # noqa: E402
+from fastapi import Depends, FastAPI, Header, HTTPException, Request  # noqa: E402
 from fastapi.responses import HTMLResponse, StreamingResponse  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
 from pydantic import BaseModel  # noqa: E402
+from sqlalchemy import text as sql_text  # noqa: E402
 
+import accounts  # noqa: E402
+import db  # noqa: E402
+import account_routes  # noqa: E402
+from account_routes import can_debug, legacy_route, player_id, require_admin  # noqa: E402
 import game  # noqa: E402
 import story_cards  # noqa: E402
 import background  # noqa: E402
@@ -39,24 +44,47 @@ import temporal_service  # noqa: E402
 from llm import stream_chat  # noqa: E402
 
 app = FastAPI(title="become_immortal")
+app.include_router(account_routes.router)
 
 # 开发用前端热更新：设 LIVE_RELOAD=1 时，后端监视 frontend/ 变化并让页面自动刷新。
 # 不设则完全无影响，正常游玩。
-LIVE_RELOAD = os.getenv("LIVE_RELOAD") == "1"
-_USER_ID_RE = re.compile(r"^[A-Za-z0-9._%~-]{1,64}$")
+LIVE_RELOAD = not accounts.origin() and os.getenv("LIVE_RELOAD") == "1"
 _CANCEL_TASKS: dict[str, tuple[str, asyncio.Task]] = {}
 
 
 @app.on_event("startup")
 async def _startup() -> None:
+    accounts.validate_origin()
+    if accounts.origin() and (not db.is_postgres() or not temporal_service.enabled()):
+        raise RuntimeError("Hosted mode requires PostgreSQL and Temporal")
     game.init()
     await run_store.init()
+    if accounts.origin():
+        await accounts.init()
     await temporal_service.startup()
 
 
 @app.on_event("shutdown")
 async def _shutdown() -> None:
     await temporal_service.shutdown()
+    await run_store.close()
+
+@app.get("/healthz", include_in_schema=False)
+async def health():
+    async def check_dependencies():
+        async with run_store.engine().connect() as connection:
+            await connection.execute(sql_text("SELECT 1"))
+        if temporal_service.enabled():
+            client = await temporal_service.client()
+            if not await client.service_client.check_health(timeout=timedelta(seconds=2)):
+                raise RuntimeError("Temporal unhealthy")
+
+    try:
+        await asyncio.wait_for(check_dependencies(), timeout=7)
+    except Exception as exc:
+        raise HTTPException(503, "服务还未就绪") from exc
+    return {"ok": True}
+
 
 FRONTEND_DIR = os.path.join(os.path.dirname(__file__), "..", "frontend")
 
@@ -163,12 +191,14 @@ class SidBody(BaseModel):
     sid: str
 
 
-class ActionBody(BaseModel):
-    sid: str
-    text: str
+class OpeningBody(SidBody):
     client_request_id: str | None = None
     base_turn: int | None = None
     base_version: int | None = None
+
+
+class ActionBody(OpeningBody):
+    text: str
 
 
 class RunCreateBody(BaseModel):
@@ -188,13 +218,6 @@ class RerunBody(BaseModel):
 class InquiryBody(BaseModel):
     sid: str
     q: str
-
-
-def _user_id(x_user_id: str) -> str:
-    user_id = x_user_id.strip()
-    if not _USER_ID_RE.fullmatch(user_id):
-        raise HTTPException(400, "用户标识格式无效")
-    return user_id
 
 
 def _require_owned(sid: str, user_id: str) -> None:
@@ -261,7 +284,7 @@ def _persistent_sse(event: dict) -> str:
     )
 
 
-async def _run_event_stream(run_id: str, after: int = 0):
+async def _run_event_stream(run_id: str, after: int = 0, *, debug: bool = True):
     cursor = max(0, int(after))
     terminal = {"done", "error", "canceled"}
     idle_polls = 0
@@ -271,6 +294,15 @@ async def _run_event_stream(run_id: str, after: int = 0):
             idle_polls = 0
             for event in events:
                 cursor = int(event["sequence"])
+                if not debug:
+                    event_type = event["event_type"]
+                    if event_type == "done":
+                        payload = {key: value for key, value in event["payload"].items() if key != "director_state"}
+                        event = {**event, "payload": payload}
+                    elif event_type == "error":
+                        event = {**event, "payload": {"message": "生成失败，请重试。当前回合未保存。"}}
+                    elif event_type not in {"delta", "stage", "reset", "canceled"}:
+                        continue
                 yield _persistent_sse(event)
                 if event["event_type"] in terminal:
                     return
@@ -291,12 +323,11 @@ async def _run_event_stream(run_id: str, after: int = 0):
         await asyncio.sleep(0.25)
 
 
-@app.post("/api/runs")
+@app.post("/api/runs", dependencies=[Depends(require_admin)])
 async def create_run(
     body: RunCreateBody,
-    user_id: str = Header(alias="X-User-ID"),
+    user_id: str = Depends(player_id),
 ):
-    user_id = _user_id(user_id)
     _require_owned(body.sid, user_id)
     input_kind = body.input_kind.strip().lower()
     if input_kind not in {"opening", "action"}:
@@ -314,28 +345,27 @@ async def create_run(
     )
 
 
-@app.get("/api/runs")
+@app.get("/api/runs", dependencies=[Depends(require_admin)])
 async def runs(
     sid: str,
     limit: int = 50,
-    user_id: str = Header(alias="X-User-ID"),
+    user_id: str = Depends(player_id),
 ):
-    user_id = _user_id(user_id)
     _require_owned(sid, user_id)
     return {"runs": await run_store.list_runs(sid, user_id=user_id, limit=limit)}
 
 
-@app.get("/api/runs/{run_id}")
-async def run_detail(run_id: str, user_id: str = Header(alias="X-User-ID")):
-    run = await run_store.get_run(run_id, user_id=_user_id(user_id))
+@app.get("/api/runs/{run_id}", dependencies=[Depends(require_admin)])
+async def run_detail(run_id: str, user_id: str = Depends(player_id)):
+    run = await run_store.get_run(run_id, user_id=user_id)
     if run is None:
         raise HTTPException(404, "执行不存在")
     return run
 
 
-@app.get("/api/runs/{run_id}/nodes")
-async def run_nodes(run_id: str, user_id: str = Header(alias="X-User-ID")):
-    run = await run_store.get_run(run_id, user_id=_user_id(user_id))
+@app.get("/api/runs/{run_id}/nodes", dependencies=[Depends(require_admin)])
+async def run_nodes(run_id: str, user_id: str = Depends(player_id)):
+    run = await run_store.get_run(run_id, user_id=user_id)
     if run is None:
         raise HTTPException(404, "执行不存在")
     return {"nodes": await run_store.list_nodes_with_attempts(run_id)}
@@ -344,11 +374,12 @@ async def run_nodes(run_id: str, user_id: str = Header(alias="X-User-ID")):
 @app.get("/api/runs/{run_id}/events")
 async def run_events(
     run_id: str,
+    request: Request,
     after: int = 0,
     last_event_id: str | None = Header(default=None, alias="Last-Event-ID"),
-    user_id: str = Header(alias="X-User-ID"),
+    user_id: str = Depends(player_id),
 ):
-    run = await run_store.get_run(run_id, user_id=_user_id(user_id))
+    run = await run_store.get_run(run_id, user_id=user_id)
     if run is None:
         raise HTTPException(404, "执行不存在")
     cursor = after
@@ -358,7 +389,7 @@ async def run_events(
         except ValueError as exc:
             raise HTTPException(400, "Last-Event-ID 必须是整数") from exc
     return StreamingResponse(
-        _run_event_stream(run_id, cursor),
+        _run_event_stream(run_id, cursor, debug=can_debug(request)),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Run-ID": run_id},
     )
@@ -392,27 +423,27 @@ def _schedule_temporal_cancel(run: dict) -> asyncio.Task:
 
 
 @app.post("/api/runs/{run_id}/cancel")
-async def cancel_run(run_id: str, user_id: str = Header(alias="X-User-ID")):
+async def cancel_run(run_id: str, user_id: str = Depends(player_id)):
     try:
-        run = await run_store.cancel_run(run_id, user_id=_user_id(user_id))
+        run = await run_store.cancel_run(run_id, user_id=user_id)
     except run_store.RunStoreError as exc:
         raise _run_store_http_error(exc) from exc
     _schedule_temporal_cancel(run)
     return {"ok": True, "run_id": run_id, "status": "canceling"}
 
 
-@app.post("/api/runs/{run_id}/rerun")
+@app.post("/api/runs/{run_id}/rerun", dependencies=[Depends(require_admin)])
 async def rerun(
     run_id: str,
     body: RerunBody,
-    user_id: str = Header(alias="X-User-ID"),
+    user_id: str = Depends(player_id),
 ):
     try:
         debug_run = await run_store.create_debug_run(
             run_id,
             body.node_key,
             mode=body.mode,
-            user_id=_user_id(user_id),
+            user_id=user_id,
         )
         await temporal_service.start_run(debug_run)
     except run_store.RunStoreError as exc:
@@ -425,9 +456,8 @@ async def rerun(
 @app.post("/api/new")
 async def new_game(
     body: NewGameBody | None = None,
-    user_id: str = Header(alias="X-User-ID"),
+    user_id: str = Depends(player_id),
 ):
-    user_id = _user_id(user_id)
     name = (body.name.strip() if body and body.name else "") or None
     card_id = body.story_card_id if body else story_cards.DEFAULT_CARD_ID
     try:
@@ -448,22 +478,20 @@ async def new_game(
 
 
 @app.get("/api/story-cards")
-async def available_story_cards(user_id: str = Header(alias="X-User-ID")):
-    _user_id(user_id)
+async def available_story_cards(user_id: str = Depends(player_id)):
     return {"story_cards": story_cards.list_cards()}
 
 
 @app.get("/api/saves")
-async def saves(user_id: str = Header(alias="X-User-ID")):
-    user_id = _user_id(user_id)
+async def saves(user_id: str = Depends(player_id)):
     return {"saves": game.list_saves(user_id)}
 
 
 @app.get("/api/load")
 async def load(
-    sid: str, user_id: str = Header(alias="X-User-ID")
+    sid: str, request: Request, user_id: str = Depends(player_id)
 ):
-    _require_owned(sid, _user_id(user_id))
+    _require_owned(sid, user_id)
     if temporal_service.enabled():
         # Temporal commits in the Worker process. Refresh the API process's
         # copy before composing a response so turns, transcript and panels all
@@ -475,7 +503,7 @@ async def load(
     persisted = store.load(sid) or {}
     active_run = None
     if temporal_service.enabled():
-        active_run = await run_store.active_run_summary(sid, user_id=_user_id(user_id))
+        active_run = await run_store.active_run_summary(sid, user_id=user_id)
     return {
         "session_id": sid,
         "story_card": game.get_story_card_info(sid),
@@ -484,7 +512,7 @@ async def load(
         "world_memory": game.get_world_memory(sid) or [],
         "lore": game.get_world_memory(sid) or [],
         "inventory": game.get_inventory(sid) or [],
-        "director_state": game.get_director_state(sid) or {},
+        **({"director_state": game.get_director_state(sid) or {}} if can_debug(request) else {}),
         "world_state": game.get_world_state(sid) or {},
         "turns": int(persisted.get("turns") or 0),
         "version": int(persisted.get("version") or 0),
@@ -495,9 +523,8 @@ async def load(
 @app.post("/api/rename")
 async def rename(
     body: RenameBody,
-    user_id: str = Header(alias="X-User-ID"),
+    user_id: str = Depends(player_id),
 ):
-    user_id = _user_id(user_id)
     name = body.name.strip()
     if not name:
         raise HTTPException(400, "名字不能为空")
@@ -509,9 +536,8 @@ async def rename(
 @app.post("/api/delete")
 async def delete(
     body: SidBody,
-    user_id: str = Header(alias="X-User-ID"),
+    user_id: str = Depends(player_id),
 ):
-    user_id = _user_id(user_id)
     if temporal_service.enabled():
         pending = await run_store.inflight_runs(body.sid, user_id=user_id)
         cancel_tasks = [
@@ -533,15 +559,36 @@ async def delete(
     return {"ok": True}
 
 
-@app.get("/api/opening")
+@app.post("/api/opening")
 async def opening(
+    body: OpeningBody, request: Request, user_id: str = Depends(player_id),
+):
+    return await _opening_response(
+        body.sid, body.client_request_id, body.base_turn, body.base_version,
+        user_id, debug=can_debug(request),
+    )
+
+
+@app.get("/api/opening", dependencies=[Depends(legacy_route)])
+async def opening_legacy(
     sid: str,
     client_request_id: str | None = None,
     base_turn: int | None = None,
     base_version: int | None = None,
-    user_id: str = Header(alias="X-User-ID"),
+    user_id: str = Depends(player_id),
 ):
-    user_id = _user_id(user_id)
+    return await _opening_response(sid, client_request_id, base_turn, base_version, user_id)
+
+
+async def _opening_response(
+    sid: str,
+    client_request_id: str | None,
+    base_turn: int | None,
+    base_version: int | None,
+    user_id: str,
+    *,
+    debug: bool = True,
+):
     if not game.owned_by(sid, user_id):
         raise HTTPException(404, "会话不存在，请重新开始")
     if temporal_service.enabled():
@@ -554,7 +601,7 @@ async def opening(
             base_version=base_version,
         )
         return StreamingResponse(
-            _run_event_stream(run["id"]),
+            _run_event_stream(run["id"], debug=debug),
             media_type="text/event-stream",
             headers={"X-Run-ID": run["id"], "Cache-Control": "no-cache"},
         )
@@ -599,6 +646,7 @@ async def _action_response(
     client_request_id: str | None = None,
     base_turn: int | None = None,
     base_version: int | None = None,
+    debug: bool = True,
 ) -> StreamingResponse:
     if not game.owned_by(sid, user_id):
         raise HTTPException(404, "会话不存在，请重新开始")
@@ -615,7 +663,7 @@ async def _action_response(
             base_version=base_version,
         )
         return StreamingResponse(
-            _run_event_stream(run["id"]),
+            _run_event_stream(run["id"], debug=debug),
             media_type="text/event-stream",
             headers={"X-Run-ID": run["id"], "Cache-Control": "no-cache"},
         )
@@ -625,31 +673,33 @@ async def _action_response(
 @app.post("/api/action")
 async def action(
     body: ActionBody,
-    user_id: str = Header(alias="X-User-ID"),
+    request: Request,
+    user_id: str = Depends(player_id),
 ):
     return await _action_response(
         body.sid,
         body.text,
-        _user_id(user_id),
+        user_id,
         client_request_id=body.client_request_id,
         base_turn=body.base_turn,
         base_version=body.base_version,
+        debug=can_debug(request),
     )
 
 
-@app.get("/api/action")
+@app.get("/api/action", dependencies=[Depends(legacy_route)])
 async def action_legacy(
     sid: str,
     text: str,
     client_request_id: str | None = None,
     base_turn: int | None = None,
     base_version: int | None = None,
-    user_id: str = Header(alias="X-User-ID"),
+    user_id: str = Depends(player_id),
 ):
     return await _action_response(
         sid,
         text,
-        _user_id(user_id),
+        user_id,
         client_request_id=client_request_id,
         base_turn=base_turn,
         base_version=base_version,
@@ -658,21 +708,20 @@ async def action_legacy(
 
 @app.get("/api/character-state")
 async def character_state(
-    sid: str, user_id: str = Header(alias="X-User-ID")
+    sid: str, user_id: str = Depends(player_id)
 ):
-    _require_owned(sid, _user_id(user_id))
+    _require_owned(sid, user_id)
     state = game.get_character_state(sid)
     if state is None:
         raise HTTPException(404, "存档不存在")
     return {"character_state": state, "story_card": game.get_story_card_info(sid)}
 
 
-@app.post("/api/reconcile-character-state")
+@app.post("/api/reconcile-character-state", dependencies=[Depends(require_admin)])
 async def reconcile_character_state(
     body: SidBody,
-    user_id: str = Header(alias="X-User-ID"),
+    user_id: str = Depends(player_id),
 ):
-    user_id = _user_id(user_id)
     if not game.owned_by(body.sid, user_id):
         raise HTTPException(404, "存档不存在")
     if temporal_service.enabled():
@@ -717,37 +766,36 @@ def _inquiry_response(sid: str, q: str, user_id: str) -> StreamingResponse:
 @app.post("/api/inquiry")
 async def inquiry(
     body: InquiryBody,
-    user_id: str = Header(alias="X-User-ID"),
+    user_id: str = Depends(player_id),
 ):
-    return _inquiry_response(body.sid, body.q, _user_id(user_id))
+    return _inquiry_response(body.sid, body.q, user_id)
 
 
-@app.get("/api/inquiry")
+@app.get("/api/inquiry", dependencies=[Depends(legacy_route)])
 async def inquiry_legacy(
     sid: str,
     q: str,
-    user_id: str = Header(alias="X-User-ID"),
+    user_id: str = Depends(player_id),
 ):
-    return _inquiry_response(sid, q, _user_id(user_id))
+    return _inquiry_response(sid, q, user_id)
 
 
 @app.get("/api/world-memory")
 async def world_memory(
-    sid: str, user_id: str = Header(alias="X-User-ID")
+    sid: str, user_id: str = Depends(player_id)
 ):
-    _require_owned(sid, _user_id(user_id))
+    _require_owned(sid, user_id)
     items = game.get_world_memory(sid)
     if items is None:
         raise HTTPException(404, "存档不存在")
     return {"world_memory": items, "lore": items}
 
 
-@app.get("/api/director")
+@app.get("/api/director", dependencies=[Depends(require_admin)])
 async def director(
-    sid: str, user_id: str = Header(alias="X-User-ID")
+    sid: str, user_id: str = Depends(player_id)
 ):
     """读取实时事件骨架与异步执行审计状态。"""
-    user_id = _user_id(user_id)
     _require_owned(sid, user_id)
     observed_sid = sid
     if temporal_service.enabled():
@@ -764,40 +812,39 @@ async def director(
     return {"director_state": state, "turns": game.get_turns(observed_sid) or 0}
 
 
-@app.get("/api/llm-metrics")
+@app.get("/api/llm-metrics", dependencies=[Depends(require_admin)])
 async def llm_metrics(
     sid: str,
     limit: int = 30,
-    user_id: str = Header(alias="X-User-ID"),
+    user_id: str = Depends(player_id),
 ):
     """Read recent LLM request categories, statuses, and timings."""
-    _require_owned(sid, _user_id(user_id))
+    _require_owned(sid, user_id)
     items = game.get_llm_request_metrics(sid, limit)
     if items is None:
         raise HTTPException(404, "存档不存在")
     return {"requests": items}
 
 
-@app.get("/api/agent-token-stats")
+@app.get("/api/agent-token-stats", dependencies=[Depends(require_admin)])
 async def agent_token_stats(
-    sid: str, user_id: str = Header(alias="X-User-ID")
+    sid: str, user_id: str = Depends(player_id)
 ):
     """Return persisted token totals overall and grouped by Agent type."""
-    _require_owned(sid, _user_id(user_id))
+    _require_owned(sid, user_id)
     stats = game.get_agent_token_stats(sid)
     if stats is None:
         raise HTTPException(404, "存档不存在")
     return stats
 
 
-@app.get("/api/agent-traces")
+@app.get("/api/agent-traces", dependencies=[Depends(require_admin)])
 async def agent_traces(
     sid: str, turn: int | None = None, limit: int = 100,
     include_content: bool = False, updated_after: float | None = None,
-    user_id: str = Header(alias="X-User-ID"),
+    user_id: str = Depends(player_id),
 ):
     """Read Agent traces, optionally returning only records changed since a cursor."""
-    user_id = _user_id(user_id)
     _require_owned(sid, user_id)
     additional_session_ids: tuple[str, ...] = ()
     if temporal_service.enabled():
@@ -816,10 +863,9 @@ async def agent_traces(
     return {"traces": items, "cursor": cursor}
 
 
-@app.get("/api/jobs")
-async def jobs(sid: str, user_id: str = Header(alias="X-User-ID")):
+@app.get("/api/jobs", dependencies=[Depends(require_admin)])
+async def jobs(sid: str, user_id: str = Depends(player_id)):
     """Observe durable Temporal work, with legacy tasks when disabled."""
-    user_id = _user_id(user_id)
     _require_owned(sid, user_id)
     if temporal_service.enabled():
         active = await run_store.active_run_summary(sid, user_id=user_id)
@@ -845,10 +891,10 @@ async def jobs(sid: str, user_id: str = Header(alias="X-User-ID")):
 
 @app.get("/api/world-state")
 async def world_state(
-    sid: str, user_id: str = Header(alias="X-User-ID")
+    sid: str, user_id: str = Depends(player_id)
 ):
     """读取主角当前位置与知识视野（不展示行动菜单）。"""
-    _require_owned(sid, _user_id(user_id))
+    _require_owned(sid, user_id)
     state = game.get_world_state(sid)
     if state is None:
         raise HTTPException(404, "存档不存在")
@@ -858,9 +904,9 @@ async def world_state(
 @app.post("/api/world-memory/delete")
 async def world_memory_delete(
     body: WorldMemoryDeleteBody,
-    user_id: str = Header(alias="X-User-ID"),
+    user_id: str = Depends(player_id),
 ):
-    _require_owned(body.sid, _user_id(user_id))
+    _require_owned(body.sid, user_id)
     items = game.delete_world_memory(body.sid, body.index)
     if items is None:
         raise HTTPException(404, "世界记忆不存在")
@@ -869,7 +915,7 @@ async def world_memory_delete(
 
 @app.get("/api/lore")
 async def lore_compat(
-    sid: str, user_id: str = Header(alias="X-User-ID")
+    sid: str, user_id: str = Depends(player_id)
 ):
     return await world_memory(sid, user_id)
 
@@ -877,7 +923,7 @@ async def lore_compat(
 @app.post("/api/lore/delete")
 async def lore_delete_compat(
     body: WorldMemoryDeleteBody,
-    user_id: str = Header(alias="X-User-ID"),
+    user_id: str = Depends(player_id),
 ):
     return await world_memory_delete(body, user_id)
 
@@ -911,8 +957,6 @@ def _frontend_mtime() -> float:
 
 
 if LIVE_RELOAD:
-
-    from fastapi import Request  # noqa: E402
 
     @app.get("/__livereload")
     async def _livereload(request: Request):

@@ -30,7 +30,7 @@ ENDPOINTS = {
     ("saves", "load"): ("GET", "/api/load"),
     ("saves", "rename"): ("POST", "/api/rename"),
     ("saves", "delete"): ("POST", "/api/delete"),
-    ("play", "opening"): ("GET", "/api/opening"),
+    ("play", "opening"): ("POST", "/api/opening"),
     ("play", "action"): ("POST", "/api/action"),
     ("play", "inquiry"): ("POST", "/api/inquiry"),
     ("state", "show"): ("GET", "/api/character-state"),
@@ -45,6 +45,7 @@ ENDPOINTS = {
     ("jobs", "show"): ("GET", "/api/jobs"),
 }
 API_ALIASES = {
+    ("GET", "/api/opening"),
     ("GET", "/api/action"),
     ("GET", "/api/inquiry"),
     ("GET", "/api/lore"),
@@ -594,7 +595,6 @@ def remote_command(client, args, emit):
         elif operation == ("memory", "delete"):
             body["index"] = args.index
     if operation[0] == "play":
-        generate_params = None
         if operation[1] != "opening":
             body["q" if operation[1] == "inquiry" else "text"] = input_text(args)
         if operation[1] in {"opening", "action"}:
@@ -607,25 +607,16 @@ def remote_command(client, args, emit):
                 args.base_version if args.base_version is not None else loaded.get("version", 0)
             )
             request_id = args.client_request_id or uuid.uuid4().hex
-            if operation[1] == "opening":
-                generate_params = {
-                    "sid": args.sid,
-                    "client_request_id": request_id,
-                    "base_turn": base_turn,
-                    "base_version": base_version,
-                }
-            else:
-                body.update(
-                    client_request_id=request_id,
-                    base_turn=base_turn,
-                    base_version=base_version,
-                )
+            body.update(
+                client_request_id=request_id,
+                base_turn=base_turn,
+                base_version=base_version,
+            )
         result = client.generate(
             method,
             path,
             sid=args.sid,
             body=body,
-            params=generate_params,
             emit=emit if args.stream else None,
         )
         if args.wait:

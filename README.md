@@ -22,6 +22,10 @@
 - 本地召回：fastembed + BGE-small-zh，用于冷物品语义召回；不可用时自动降级为只保留热物品
 - 模型：同时支持 **OpenAI 协议**（DeepSeek / 通义 / Kimi / 本地 vLLM / 兼容网关等）和 **Anthropic 协议**（Anthropic 官方或兼容网关），用 `LLM_PROTOCOL` 切换
 
+## 公网好友试玩
+
+邀请注册、HTTPS 部署、旧档认领与备份流程见 [好友试玩部署](docs/HOSTING.md)。
+
 ## 快速开始
 
 ```bash
@@ -146,7 +150,7 @@ examples/cli/  # Agent 可执行的 JSON 场景
 - 取消会先写持久栅栏并释放 `active_run_id`，再请求 Temporal Cancel，因此旧 Worker 即使稍后恢复也无法提交。
 - 每个存档包含：`messages`（喂给 LLM 的上下文，按 40 轮截断省 token）、`transcript`（展示用完整剧情，只增不删）、`character_state`（主角当前状态快照）、`world_memory`（长期世界记忆）与 `inventory`（物品影子库）。旧库中的 `lore` 会自动迁移为 `qa` 类型世界记忆。
 - 每局另外保存完整的 `story_card` 快照，修改本地卡片只影响之后的新局；旧修仙存档自动补齐故事卡信息，保留原剧情和当前位置。
-- 存档通过必填的 `X-User-ID` 请求头隔离，已有存档仍属于 `default` 用户。该机制适合可信环境下的本地多人区分，不提供密码鉴权。
+- 本地模式通过 `X-User-ID` 请求头区分存档，旧档的默认所有者为 `default`。公网模式使用账号会话识别玩家。
 - 故事卡接口：`GET /api/story-cards` 返回可选卡片；`POST /api/new` 接受 `{"story_card_id":"orbital"}`。省略卡片 ID 时兼容旧客户端，默认使用 `xiuxian`。
 - 相关接口：`GET /api/saves` 列表、`GET /api/load` 读档、`GET /api/character-state` 主角状态、`POST /api/action` 行动续写、`POST /api/inquiry` 世界记忆问答、`GET /api/world-memory` 世界记忆列表、`POST /api/world-memory/delete` 删除世界记忆、`POST /api/rename` 改名、`POST /api/delete` 删除。旧 `/api/lore` 接口保留兼容。
 
@@ -161,4 +165,3 @@ examples/cli/  # Agent 可执行的 JSON 场景
 
 - 上下文默认保留最近 40 轮（见 `game.py` 的 `MAX_TURNS`），防止过长。
 - 通用提示词在 `backend/prompt_templates/`，变量使用 `${name}`；题材提示词与世界数据在 `backend/story_cards/`。修改后需重启后端。见 [提示词维护说明](docs/PROMPTS.md) 和 [故事卡编写说明](docs/STORY_CARDS.md)。
-- 当前用户区分是本地隔离机制；公网部署仍需接入账号认证，并由服务端签发、校验身份。

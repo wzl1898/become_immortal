@@ -1,17 +1,17 @@
 from logging.config import fileConfig
-import os
 
 from alembic import context
 from sqlalchemy import engine_from_config, pool
 
+from accounts import metadata as account_metadata
 from db import metadata, sync_database_url
 
 
 config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
-config.set_main_option("sqlalchemy.url", sync_database_url())
-target_metadata = metadata
+config.set_main_option("sqlalchemy.url", sync_database_url().replace("%", "%%"))
+target_metadata = (metadata, account_metadata)
 
 
 def run_migrations_offline() -> None:

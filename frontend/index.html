@@ -4,26 +4,31 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>故事引擎</title>
-  <link rel="stylesheet" href="style.css?v=stage-display-1" />
+  <link rel="stylesheet" href="style.css?v=hosted-accounts-1" />
 </head>
 <body>
   <main id="user-gate" class="user-gate">
     <form id="user-form" class="user-form" autocomplete="off">
       <h1>故事引擎</h1>
-      <label for="user-id-input">User ID</label>
+      <label id="user-id-label" for="user-id-input">User ID</label>
       <input
         id="user-id-input"
-        name="userid"
+        name="username"
+        autocomplete="username"
         type="text"
         maxlength="64"
-        pattern="[A-Za-z0-9._%~-]+"
         placeholder="输入 userid"
         autocapitalize="none"
         spellcheck="false"
         required
       />
+      <label id="password-label" for="user-password" class="hidden">密码</label>
+      <input id="user-password" class="hidden" name="password" type="password" maxlength="128" autocomplete="current-password" />
+      <label id="invite-label" for="user-invite" class="hidden">邀请码</label>
+      <input id="user-invite" class="hidden" name="invite" type="text" maxlength="128" autocapitalize="none" spellcheck="false" />
       <p id="user-error" class="user-error" aria-live="polite"></p>
-      <button type="submit">进入</button>
+      <button id="user-submit" type="submit" disabled>进入</button>
+      <button id="user-register-toggle" class="ghost hidden" type="button">使用邀请码注册</button>
     </form>
   </main>
 
@@ -34,8 +39,8 @@
         <button id="user-btn" class="ghost user-btn" title="切换 userid"></button>
         <span id="save-name" class="save-name" title="当前存档"></span>
         <button id="constraint-btn" class="ghost" title="查看世界约束 Agent 的实时状态">约束</button>
-        <button id="director-btn" class="ghost" title="查看导演模块状态（幕后剧情调度）">导演</button>
-        <button id="llm-btn" class="ghost" title="查看 LLM 请求类别与耗时">请求</button>
+        <button id="director-btn" data-debug class="ghost" title="查看导演模块状态（幕后剧情调度）">导演</button>
+        <button id="llm-btn" data-debug class="ghost" title="查看 LLM 请求类别与耗时">请求</button>
         <button id="lore-btn" class="ghost" title="查看与打听世界记忆">记忆</button>
         <button id="saves-btn" class="ghost" title="存档 / 读档">存档</button>
         <button id="restart" class="ghost" title="选择故事卡，开启新故事">新建故事</button>
@@ -63,7 +68,7 @@
       <div class="status-head">
         <h2 class="status-title">状态与物品</h2>
         <div class="status-actions">
-          <button id="status-reconcile" class="ghost status-reconcile" type="button" title="从最新正文校准状态栏">校准状态</button>
+          <button id="status-reconcile" data-debug class="ghost status-reconcile" type="button" title="从最新正文校准状态栏">校准状态</button>
           <button id="status-toggle" class="status-toggle" type="button" aria-expanded="true" title="收起状态与物品栏">‹</button>
         </div>
       </div>
@@ -71,7 +76,7 @@
       <p class="status-empty">等待故事开始</p>
     </aside>
 
-    <aside id="trace-panel" class="trace-panel empty" aria-label="Agent 实时 Trace">
+    <aside id="trace-panel" data-debug class="trace-panel empty" aria-label="Agent 实时 Trace">
       <div class="trace-head">
         <h2>Agent Trace</h2>
         <span id="trace-live-state" class="trace-live-state">等待中</span>
@@ -173,6 +178,6 @@
     </form>
   </div>
 
-  <script src="app.js?v=temporal-runs-1"></script>
+  <script src="app.js?v=hosted-accounts-1"></script>
 </body>
 </html>

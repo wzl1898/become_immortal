@@ -5,6 +5,8 @@ from unittest.mock import AsyncMock, patch
 
 from fastapi import HTTPException
 
+from fastapi import Request
+
 import main
 
 
@@ -85,7 +87,7 @@ class MainStreamTests(unittest.TestCase):
         ), patch.object(
             main.game, "get_world_state", return_value={}
         ), patch.object(main.store, "load", return_value=persisted):
-            result = asyncio.run(main.load("save-1", user_id="default"))
+            result = asyncio.run(main.load("save-1", Request({"type": "http"}), user_id="default"))
 
         reload_state.assert_called_once_with("save-1")
         self.assertEqual(result["transcript"][-1]["text"], "新正文")
