@@ -1634,20 +1634,33 @@ class StageGuidanceTests(unittest.TestCase):
 
     def test_stage_output_is_exact_and_budget_is_clamped(self):
         state = {"character_state": {}}
-        stage = game._sanitize_stage_guidance(
+        stage = game._stage_guidance_candidate(
             {"goal": "获得玄霄宗外门弟子身份", "event_budget": 99, "steps": []},
-            state, _context(),
+            state,
         )
         self.assertEqual(stage, {
             "goal": "获得玄霄宗外门弟子身份",
             "event_budget": 6,
         })
         self.assertEqual(set(stage), {"goal", "event_budget"})
-        fallback = game._sanitize_stage_guidance(
+        invalid = game._stage_guidance_candidate(
             {"goal": "获得一门功法并完成引气入体", "event_budget": 4},
-            state, _context(),
+            state,
         )
+        self.assertIsNone(invalid)
+        fallback = game._fallback_stage_guidance(state, _context())
         self.assertEqual(fallback, {"goal": "获得《引气诀》", "event_budget": 4})
+
+    def test_failed_stage_goal_is_rejected_and_skipped_by_fallback(self):
+        state = {"director_state": {"stage_history": [{
+            "goal": "获得《引气诀》", "result": "failed", "ended_turn": 8,
+        }]}}
+        repeated = {"goal": "取得引气诀。", "event_budget": 3}
+        self.assertIsNone(game._stage_guidance_candidate(repeated, state))
+        fallback = game._fallback_stage_guidance(state, _context())
+        self.assertNotIn("引气诀", fallback["goal"])
+        fresh = {"goal": "取得玄霄宗外门弟子身份", "event_budget": 3}
+        self.assertEqual(game._stage_guidance_candidate(fresh, state), fresh)
 
     def test_budget_zero_stays_settlement_due(self):
         stage = {"goal": "获得《引气诀》", "event_budget": 0}

@@ -1816,45 +1816,48 @@ def _is_major_stage_goal(goal: str) -> bool:
     if any(token in text for token in ("一门功法", "某门功法", "一个宗门", "某个宗门", "某种身份")):
         return False
     return not re.match(
-        r"^(?:立刻|马上|去|到|前往|进入|离开|查看|检查|询问|问|攻击|追击|追上|躲避|逃离|翻看|打开|拿|取)",
+        r"^(?:立刻|马上|去|到|前往|进入|离开|查看|检查|询问|问|攻击|追击|追上|躲避|逃离|翻看|打开|拿|取(?!得))",
         text,
     )
 
 
-def _fallback_stage_guidance(state: dict, world_context: dict) -> dict:
+def _stage_goal_key(goal: str) -> str:
+    goal = re.sub(r"[\s《》「」『』。！!]+", "", goal)
+    return re.sub(r"^(?:取得|获取|赢得)", "获得", goal)
+
+
+def _archived_stage_keys(state: dict) -> set[str]:
     director = _dynamic_director_state(state.get("director_state"))
-    completed_goals = {
-        _clean_text(item.get("goal"), 240)
-        for item in director.get("stage_history") or []
-        if item.get("result") == "completed"
-    }
-    rewards = world_context.get("reward_candidates") if isinstance(world_context, dict) else []
-    reward = next(
-        (
-            _clean_text(row.get("name"), 100)
-            for row in (rewards or [])
-            if isinstance(row, dict)
-            and _clean_text(row.get("name"), 100)
-            and f"获得《{_clean_text(row.get('name'), 100)}》" not in completed_goals
-        ),
-        "",
-    )
-    if reward:
-        return {"goal": f"获得《{reward}》", "event_budget": 4}
-    card_name = _clean_text(_card(state).get("name"), 80) or "当前世界"
     return {
-        "goal": f"在{card_name}中取得足以长期改变主角处境的身份、能力或重要关系",
-        "event_budget": 4,
+        _stage_goal_key(item["goal"])
+        for item in director.get("stage_history") or []
     }
 
 
-def _sanitize_stage_guidance(result: dict | None, state: dict, world_context: dict) -> dict:
-    fallback = _fallback_stage_guidance(state, world_context)
+def _fallback_stage_guidance(state: dict, world_context: dict) -> dict | None:
+    archived_goals = _archived_stage_keys(state)
+    rewards = world_context.get("reward_candidates") if isinstance(world_context, dict) else []
+    arts = str((state.get("character_state") or {}).get("cultivation_arts") or "")
+    for row in rewards or []:
+        reward = _clean_text(row.get("name"), 100) if isinstance(row, dict) else ""
+        if not reward or reward in arts:
+            continue
+        goal = f"获得《{reward}》"
+        if _stage_goal_key(goal) not in archived_goals:
+            return {"goal": goal, "event_budget": 4}
+    card_name = _clean_text(_card(state).get("name"), 80) or "当前世界"
+    goal = f"在{card_name}中取得足以长期改变主角处境的身份、能力或重要关系"
+    if _stage_goal_key(goal) not in archived_goals:
+        return {"goal": goal, "event_budget": 4}
+    return None
+
+
+def _stage_guidance_candidate(result: dict | None, state: dict) -> dict | None:
     if not isinstance(result, dict):
-        return fallback
+        return None
     goal = _clean_text(result.get("goal"), 240)
-    if not _is_major_stage_goal(goal):
-        return fallback
+    if not _is_major_stage_goal(goal) or _stage_goal_key(goal) in _archived_stage_keys(state):
+        return None
     try:
         budget = int(result.get("event_budget"))
     except (TypeError, ValueError):
@@ -2023,28 +2026,41 @@ async def _ensure_stage_guidance(
     existing_stage = _normalize_stage(director.get("stage"))
     if existing_stage is not None:
         return director
+    messages = _director_stage_messages(state, action, world_context, director, memories)
     result, meta = await _call_director_agent(
-        _director_stage_messages(state, action, world_context, director, memories),
+        messages,
         "stage_guidance",
         DIRECTOR_STAGE_MAX_TOKENS,
         state.get("session_id"),
     )
-    stage = _sanitize_stage_guidance(result, state, world_context)
-    source = meta["source"]
-    fallback_reason = meta.get("fallback_reason", "")
-    if result is not None and stage == _fallback_stage_guidance(state, world_context):
-        source = "fallback"
-        fallback_reason = "invalid_stage"
+    stage = _stage_guidance_candidate(result, state)
+    if result is not None and stage is None:
+        messages.extend([
+            {"role": "assistant", "content": _stable_json(result)},
+            {"role": "user", "content": (
+                "上一份目标未通过校验。按历史和正文重新选一个可达成、未归档的持久结果。"
+                "目标只写一个可核实的变化，例如取得具体考较资格。请输出新的 JSON。"
+            )},
+        ])
+        result, meta = await _call_director_agent(
+            messages, "stage_guidance", DIRECTOR_STAGE_MAX_TOKENS, state.get("session_id")
+        )
+        stage = _stage_guidance_candidate(result, state)
     latest = _dynamic_director_state(state.get("director_state"))
     # Another background task may have completed or installed a stage while the
     # LLM call was in flight. Never overwrite that newer state with our snapshot.
     if _normalize_stage(latest.get("stage")) is not None:
         return latest
+    source = meta["source"] if stage else "fallback"
+    fallback_reason = meta.get("fallback_reason", "") if not result else (
+        "" if stage else "invalid_stage"
+    )
+    stage = stage or _fallback_stage_guidance(state, world_context)
     outputs = latest.get("agent_outputs") if isinstance(latest.get("agent_outputs"), dict) else {}
     director = {
         **latest,
         "stage": stage,
-        "stage_generation": uuid.uuid4().hex,
+        "stage_generation": uuid.uuid4().hex if stage else "",
         "stage_history": _normalize_stage_history(latest.get("stage_history")),
         "agent_outputs": {
             **outputs,
@@ -2332,11 +2348,7 @@ async def _ensure_event_foundation(
         next_seed = prev.get("next_event_seed") if isinstance(prev.get("next_event_seed"), dict) else None
         next_seed_stage = _normalize_stage(prev.get("next_event_stage"))
         stage_snapshot = _stage_for_generation(prev.get("stage"))
-        if next_seed and (
-            not next_seed_stage
-            or not stage_snapshot
-            or next_seed_stage != stage_snapshot
-        ):
+        if next_seed and next_seed_stage != stage_snapshot:
             next_seed = None
             prev["next_event_seed"] = None
             prev["next_event_stage"] = None
@@ -2589,7 +2601,7 @@ async def _run_next_event_generation(
     world_context = constraints.director_context(session_id, "")
     seed = _sanitize_event_creation(result, world_context, stage_snapshot)
     current_stage = _stage_for_generation(director.get("stage"))
-    if not stage_snapshot or not current_stage or current_stage != stage_snapshot:
+    if current_stage != stage_snapshot:
         return
     director["next_event_seed"] = seed
     director["next_event_stage"] = copy.deepcopy(stage_snapshot)
