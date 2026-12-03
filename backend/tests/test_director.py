@@ -1656,17 +1656,21 @@ class StageGuidanceTests(unittest.TestCase):
         ensured = asyncio.run(game._ensure_stage_guidance(state, "", _context(), []))
         self.assertEqual(ensured["stage"], stage)
 
-    def test_final_budget_event_prompt_forces_settlement(self):
+    def test_event_prompt_uses_remaining_budget_and_requires_grounded_settlement(self):
         audit_system = prompts.render_system_prompt("engine/audit/system")
         self.assertLess(audit_system.index('"evidence"'), audit_system.index('"result"'))
         self.assertNotIn("stage_completed", audit_system)
         self.assertNotIn("stage_failed", audit_system)
-        system = game._director_event_system_prompt(
-            _context(), [], None,
-            {"goal": "获得《引气诀》", "event_budget": 1},
-        )
-        self.assertIn("最终收束事件", system)
-        self.assertIn("不得再设计中间线索", system)
+        for budget in (3, 1):
+            with self.subTest(budget=budget):
+                system = game._director_event_system_prompt(
+                    _context(), [], None,
+                    {"goal": "获得《引气诀》", "event_budget": budget},
+                )
+                self.assertIn(f'"event_budget":{budget}', system)
+                self.assertIn("找出达成目标仍缺少的关键条件", system)
+                self.assertIn("用已经具备的条件安排玩家可以尝试的最后一步", system)
+                self.assertIn("具体结果取决于玩家行动和已建立的事实", system)
         sanitized = game._sanitize_event_creation({
             "title": "继续寻路", "core": "主角又发现一张地图",
             "benefit": "获得下一处线索", "end_condition": "确认下一处地点",
