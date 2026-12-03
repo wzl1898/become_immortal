@@ -1800,7 +1800,7 @@ def _normalize_stage_history(value) -> list[dict]:
             "ended_turn": max(0, ended_turn),
             "evidence": _clean_text(item.get("evidence"), 360),
         })
-    return history[-12:]
+    return history
 
 
 def _is_major_stage_goal(goal: str) -> bool:
@@ -1885,15 +1885,15 @@ def _consume_stage_event_budget(stage: dict | None) -> dict | None:
 
 
 def _compact_stage_history(history: list[dict]) -> list[dict]:
-    return [
-        {
-            "goal": item.get("goal"),
-            "result": item.get("result"),
-            "ended_turn": item.get("ended_turn"),
-            "evidence": item.get("evidence"),
-        }
-        for item in _normalize_stage_history(history)[-6:]
-    ]
+    history = _normalize_stage_history(history)
+    recent_start = len(history) - 6
+    compact = []
+    for index, item in enumerate(history):
+        entry = {key: item[key] for key in ("goal", "result", "ended_turn")}
+        if index >= recent_start:
+            entry["evidence"] = item["evidence"]
+        compact.append(entry)
+    return compact
 
 
 def _story_seed_context(state: dict | None, consumer: str) -> str:

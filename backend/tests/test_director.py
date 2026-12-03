@@ -332,7 +332,7 @@ class DirectorPlanTests(unittest.TestCase):
                 self.assertIn("开始练引气决", content)
                 self.assertIn("【节奏 Agent 判出的玩家意图】", content)
                 self.assertIn("取出引气诀翻看研习", content)
-                self.assertIn("而不是延续刚结束事件的冲突", content)
+                self.assertIn("不安排原动作或等价冲突重演", content)
                 return json.dumps({
                     "title": "坡凹参悟",
                     "core": "主角伏在坡凹翻看引气诀，初窥引气门径",
@@ -500,7 +500,7 @@ class DirectorPlanTests(unittest.TestCase):
         self.assertIn("取出引气诀翻看研习", content)
         # 旧事件仅作背景，且明令不得续写。
         self.assertIn("仅作背景，不得续写", content)
-        self.assertIn("而不是延续刚结束事件的冲突", content)
+        self.assertIn("不安排原动作或等价冲突重演", content)
         # user 内容仍带主角成长；记忆与稳定世界已迁入 system 内容。
         self.assertIn("刚初悟引气门径", content)
         self.assertNotIn("青溪镇散修", content)
@@ -1655,6 +1655,24 @@ class StageGuidanceTests(unittest.TestCase):
         state = {"director_state": {"stage": stage}}
         ensured = asyncio.run(game._ensure_stage_guidance(state, "", _context(), []))
         self.assertEqual(ensured["stage"], stage)
+
+    def test_stage_prompt_retains_old_goal_outcomes_for_duplicate_detection(self):
+        history = [
+            {
+                "goal": f"阶段目标 {turn}",
+                "result": "failed" if turn == 1 else "completed",
+                "ended_turn": turn,
+                "evidence": f"阶段结算证据 {turn}",
+            }
+            for turn in range(1, 15)
+        ]
+        compact = game._compact_stage_history(history)
+        self.assertEqual(len(compact), 14)
+        self.assertEqual(compact[0], {
+            "goal": "阶段目标 1", "result": "failed", "ended_turn": 1,
+        })
+        self.assertNotIn("evidence", compact[7])
+        self.assertEqual(compact[8]["evidence"], "阶段结算证据 9")
 
     def test_event_prompt_uses_remaining_budget_and_requires_grounded_settlement(self):
         audit_system = prompts.render_system_prompt("engine/audit/system")
