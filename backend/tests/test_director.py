@@ -1654,11 +1654,15 @@ class StageGuidanceTests(unittest.TestCase):
             "event_budget": 6,
         })
         self.assertEqual(set(stage), {"goal", "event_budget"})
-        invalid = game._stage_guidance_candidate(
-            {"goal": "获得一门功法并完成引气入体", "event_budget": 4},
-            state,
-        )
-        self.assertIsNone(invalid)
+        for goal in (
+            "获得一门功法并完成引气入体",
+            "获得引气诀并正式踏入炼气一层",
+            "抵清引气诀欠款，并保住货栈差事",
+        ):
+            with self.subTest(goal=goal):
+                self.assertIsNone(game._stage_guidance_candidate(
+                    {"goal": goal, "event_budget": 4}, state,
+                ))
         fallback = game._fallback_stage_guidance(state, _context())
         self.assertEqual(fallback, {"goal": "获得《引气诀》", "event_budget": 4})
 

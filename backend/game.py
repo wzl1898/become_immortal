@@ -1811,7 +1811,11 @@ def _is_major_stage_goal(goal: str) -> bool:
         return False
     if text in {"继续调查", "寻找线索", "提升实力", "探索世界", "推进剧情"}:
         return False
-    if re.search(r"(?:并且|以及|同时|然后|并完成|并获得|并突破|并成为)", text):
+    if re.search(
+        r"(?:并且|以及|同时|然后|[，,]?并(?:正式|成功|明确|实际)?"
+        r"(?:完成|取得|获得|突破|踏入|达到|成为|建立|保住))",
+        text,
+    ):
         return False
     if any(token in text for token in ("一门功法", "某门功法", "一个宗门", "某个宗门", "某种身份")):
         return False
