@@ -16,7 +16,7 @@ ${pacing}
 【上一轮状态】
 ${previous_state}
 
-【最近一轮正文】
+【此前三轮正文】
 ${recent_story}
 
 【玩家本轮行动】

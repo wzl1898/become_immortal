@@ -22,7 +22,7 @@ ${intent}
 【本轮意图完成后的预计结果】
 ${progression}
 
-【最近一轮正文】
+【此前三轮正文】
 ${recent_story}
 
 【玩家本轮行动】

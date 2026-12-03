@@ -1038,7 +1038,12 @@ class DirectorPlanTests(unittest.TestCase):
         }
 
         hook_messages = game._director_hook_messages(
-            {"turns": 1, "transcript": []},
+            {"turns": 4, "transcript": [
+                {"role": "narration", "text": "更早的正文。"},
+                {"role": "narration", "text": "卸货规则已经说明。〔行动提示：去复查〕"},
+                {"role": "narration", "text": "货已卸完。"},
+                {"role": "narration", "text": "工钱已经付清。"},
+            ]},
             "观察山路",
             director,
             None,
@@ -1059,6 +1064,12 @@ class DirectorPlanTests(unittest.TestCase):
         self.assertIn('【召回记忆】\n["主角已经甩脱追兵。"]', hook_messages[-1]["content"])
         self.assertNotIn('"id":"m1"', hook_messages[-1]["content"])
         self.assertNotIn('"type":"plot"', hook_messages[-1]["content"])
+        self.assertIn(
+            "【此前三轮正文】\n卸货规则已经说明。\n\n货已卸完。\n\n工钱已经付清。",
+            hook_messages[-1]["content"],
+        )
+        self.assertNotIn("更早的正文", hook_messages[-1]["content"])
+        self.assertNotIn("去复查", hook_messages[-1]["content"])
         self.assertIn("恢复白石村通往县城的道路", hook_messages[-1]["content"])
         self.assertIn("向赵横的粮草押运者查明补给路线", rendered)
         self.assertIn("钩子收益方向", rendered)
@@ -1207,8 +1218,8 @@ class DirectorPlanTests(unittest.TestCase):
         self.assertNotIn('"id":"m1"', messages[-1]["content"])
         self.assertNotIn('"type":"plot"', messages[-1]["content"])
         self.assertIn("【本轮刚生成的钩子】", messages[-1]["content"])
-        self.assertIn("必须直接用于设计 beats", messages[0]["content"])
-        self.assertIn("每轮至少一个 beat", messages[0]["content"])
+        self.assertIn("hook.goal 有内容时，安排一个可感知节拍", messages[0]["content"])
+        self.assertIn("hook.goal 为空时，action_goal 也留空", messages[0]["content"])
 
     def test_viewpoint_uses_core_and_location_while_causal_runs_without_planner_timeout(self):
         async def scenario():

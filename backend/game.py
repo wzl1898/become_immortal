@@ -2161,17 +2161,16 @@ async def _plan_director_turn(
         ),
         "director_hook", DIRECTOR_HOOK_MAX_TOKENS, state.get("session_id"),
     )
-    if hook_result is None:
-        hook_result = _fallback_hook_creation(planned.get("event") or {}, world_context)
-    hook_text = _hook_text(hook_result)
-    hook_result = hook_text or _fallback_hook_creation(planned.get("event") or {}, world_context)
-    hook_state = {
-        **hook_result,
-        "id": uuid.uuid4().hex,
-        "event_id": (planned.get("event") or {}).get("id"),
-        "status": "offered",
-        "created_turn": state["turns"] + 1,
-    }
+    hook_result = _hook_text(hook_result) or {"goal": ""}
+    hook_state = None
+    if hook_result["goal"]:
+        hook_state = {
+            **hook_result,
+            "id": uuid.uuid4().hex,
+            "event_id": (planned.get("event") or {}).get("id"),
+            "status": "offered",
+            "created_turn": state["turns"] + 1,
+        }
     planned["hook_state"] = hook_state
     planned["current_plan"]["hook"] = dict(hook_state) if hook_state else None
 
@@ -3104,7 +3103,7 @@ def _director_progression_messages(
         memories=_stable_json(memory_texts),
         pacing=_stable_json(pacing),
         previous_state=_stable_json(_compact_director_state(prev)),
-        recent_story=_latest_scene(state.get('transcript') or []) or '（暂无）',
+        recent_story=_recent_scene(state.get('transcript') or []) or '（暂无）',
         action=action,
     )
     return [
@@ -3157,7 +3156,7 @@ def _director_hook_messages(
                 'ended': plan.get('event_ended'),
             }
         ),
-        recent_story=_latest_scene(state.get('transcript') or []) or '（暂无）',
+        recent_story=_recent_scene(state.get('transcript') or []) or '（暂无）',
         action=action,
     )
     return [
@@ -3206,7 +3205,7 @@ def _director_skeleton_messages(
             }
         ),
         hook=_stable_json(plan.get('hook')),
-        recent_story=_latest_scene(state.get('transcript') or []) or '（暂无）',
+        recent_story=_recent_scene(state.get('transcript') or []) or '（暂无）',
         action=action,
     )
     return [
@@ -3945,12 +3944,16 @@ async def _run_director_audit(
     plan: dict,
 ) -> None:
     try:
+        state = _get(session_id)
+        transcript = (state or {}).get("transcript") or []
+        # 开场只有旁白，此后每回合一条玩家行动和一条正文。排除正在审计及之后的回合。
+        recent_story = _recent_scene(transcript[:max(0, 2 * turn - 3)])
         messages = _inject_story_seed_messages(
             [
                 {
                     "role": "system",
                     "content": render_system_prompt(
-                        "engine/audit/system", card=_card(_get(session_id))
+                        "engine/audit/system", card=_card(state)
                     ),
                 },
                 {
@@ -3959,6 +3962,7 @@ async def _run_director_audit(
                         plan,
                         user_content or "（新存档开场，玩家尚未行动）",
                         assistant_content,
+                        recent_story,
                     ),
                 },
             ],
@@ -4201,13 +4205,16 @@ def _compact_audit_plan(plan: dict) -> dict:
     }
 
 
-def _director_audit_prompt(plan: dict, action: str, assistant_content: str) -> str:
+def _director_audit_prompt(
+    plan: dict, action: str, assistant_content: str, recent_story: str = "",
+) -> str:
     status = _STATUS_RE.search(assistant_content)
     parts = [
         render_prompt(
             'engine/audit/user',
             plan=_stable_json(_compact_audit_plan(plan)),
             action=action,
+            recent_story=recent_story or '（暂无）',
             narrative=_narration_body(assistant_content),
         )
     ]
