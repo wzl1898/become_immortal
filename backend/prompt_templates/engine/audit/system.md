@@ -11,8 +11,10 @@
 
 判断规则：
 - 骨架要求 resolve 时，正文必须给明确成功、失败、代价、完整答案或确定安全，不能用新悬念代替。
-- event_end_reached：只要正文已经满足当前事件 end_condition 中的任意一个客观结束条件，就为 true；不要要求所有可能条件同时满足。
+- event_end_reached 依据骨架中独立的 event_end_condition 字段判断。event_core 和 beats 可以描述中途进展，其中的约定、提议或预期结果均不能用于替代正式结束条件。
 - 阶段是否结束不由你判断。后端只在 stage.event_budget=1 的最后事件结束时结束阶段。
+- stage.event_budget=1 时，先查正文是否实际完成 stage.goal，或发生了明确阻断该目标、当前事件已无法挽回的事实。答应今后传授、允许前往地点、取得预试资格时，按正文进展判 event_end_reached=false。
+- 其他事件只要正文满足 event_end_condition 中任一客观结束分支，event_end_reached 就为 true。
 - 仅当 stage.event_budget=1 且 event_end_reached=true 时，result 必须为 "success" 或 "fail"：正文实际实现 stage.goal 时为 "success"，否则为 "fail"。
 - 不是最后事件，或最后事件尚未结束时，result 必须为空字符串。
 - 必须先根据正文写 evidence，再给出 result；事件设定、骨架声明、计划意图或未来预告都不能替代正文证据。
