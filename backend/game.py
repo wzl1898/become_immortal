@@ -2053,19 +2053,40 @@ async def _ensure_stage_guidance(
         DIRECTOR_STAGE_MAX_TOKENS,
         state.get("session_id"),
     )
-    stage = _stage_guidance_candidate(result, state)
+    history = director.get("stage_history") or []
+
+    async def verify(candidate: dict | None) -> tuple[dict | None, str]:
+        stage = _stage_guidance_candidate(candidate, state)
+        if stage is None or not history:
+            return stage, ""
+        review, _ = await _call_director_agent(
+            [
+                {"role": "system", "content": render_prompt("guidance/stage/review")},
+                messages[1],
+                {"role": "user", "content": _stable_json(stage)},
+            ],
+            "stage_guidance_review", DIRECTOR_STAGE_MAX_TOKENS, state.get("session_id"),
+        )
+        if review and review.get("repeated") is True:
+            archived_goal = _clean_text(review.get("archived_goal"), 240)
+            if any(item["goal"] == archived_goal for item in history):
+                return None, archived_goal
+        return stage, ""
+
+    stage, repeated_goal = await verify(result)
     if result is not None and stage is None:
+        feedback = f"该目标与已归档的“{repeated_goal}”重复。" if repeated_goal else ""
         messages.extend([
             {"role": "assistant", "content": _stable_json(result)},
             {"role": "user", "content": (
-                "上一份目标未通过校验。按历史和正文重新选一个可达成、未归档的持久结果。"
+                f"上一份目标未通过校验。{feedback}按历史和正文重新选一个可达成、未归档的持久结果。"
                 "目标只写一个可核实的变化，例如取得具体考较资格。请输出新的 JSON。"
             )},
         ])
         result, meta = await _call_director_agent(
             messages, "stage_guidance", DIRECTOR_STAGE_MAX_TOKENS, state.get("session_id")
         )
-        stage = _stage_guidance_candidate(result, state)
+        stage, _ = await verify(result)
     latest = _dynamic_director_state(state.get("director_state"))
     # Another background task may have completed or installed a stage while the
     # LLM call was in flight. Never overwrite that newer state with our snapshot.

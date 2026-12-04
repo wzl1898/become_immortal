@@ -1698,6 +1698,35 @@ class StageGuidanceTests(unittest.TestCase):
         ensured = asyncio.run(game._ensure_stage_guidance(state, "", _context(), []))
         self.assertEqual(ensured["stage"], stage)
 
+    def test_semantically_repeated_stage_is_replanned(self):
+        archived = "成为固定供货的散修"
+        repeated = "与柳三郎建立长期灵草换货关系"
+        new_goal = "获得北坡灵草采集资格"
+        state = {"director_state": {"stage_history": [{
+            "goal": archived,
+            "result": "completed",
+            "ended_turn": 20,
+            "evidence": "柳三郎承诺往后每集都收这批草。",
+        }]}}
+        calls = []
+
+        async def fake_director(messages, request_type, *args):
+            calls.append(request_type)
+            if request_type == "stage_guidance_review":
+                self.assertIn(archived, messages[1]["content"])
+                duplicate = json.loads(messages[-1]["content"])["goal"] == repeated
+                return {"repeated": duplicate, "archived_goal": archived if duplicate else ""}, {}
+            goal = repeated if len(calls) == 1 else new_goal
+            if goal == new_goal:
+                self.assertIn(archived, messages[-1]["content"])
+            return {"goal": goal, "event_budget": 4}, {"source": "llm"}
+
+        with patch.object(game, "_call_director_agent", fake_director):
+            result = asyncio.run(game._ensure_stage_guidance(state, "准备采草", _context(), []))
+
+        self.assertEqual(result["stage"]["goal"], new_goal)
+        self.assertEqual(calls, ["stage_guidance", "stage_guidance_review"] * 2)
+
     def test_stage_prompt_retains_old_goal_outcomes_for_duplicate_detection(self):
         history = [
             {

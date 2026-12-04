@@ -53,6 +53,7 @@ TRACE_NODE_MAP = {
     "guidance_conflict": "guidance",
     "conflict_guidance": "guidance",
     "stage_guidance": "stage",
+    "stage_guidance_review": "stage",
     "director_stage": "stage",
     "director_event": "event",
     "director_viewpoint": "viewpoint",
