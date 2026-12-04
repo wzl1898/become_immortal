@@ -4,6 +4,7 @@
   "event_end_reached": false,
   "viewpoint_updates": [],
   "evidence": "正文中能证明骨架已执行、事件是否结束；最后事件结束时，还要说明阶段成功或失败的简短证据",
+  "stage_evidence": "证明阶段成功或不可逆失败的一句正文原话，否则为空",
   "result": "",
   "violations": [],
   "note": "给下一轮导演的修复建议"
@@ -14,6 +15,7 @@
 - event_end_reached 依据骨架中独立的 event_end_condition 字段判断。event_core 和 beats 可以描述中途进展，其中的约定、提议或预期结果均不能用于替代正式结束条件。
 - 阶段是否结束不由你判断。后端只在 stage.event_budget=1 的最后事件结束时结束阶段。
 - stage.event_budget=1 时，先查正文是否实际完成 stage.goal，或发生了明确阻断该目标、当前事件已无法挽回的事实。答应今后传授、允许前往地点、取得预试资格时，按正文进展判 event_end_reached=false。
+- 最后一个事件结算时，stage_evidence 必须逐字复制一段连续的正文，直接证明目标已经实现或机会已不可挽回。若原话只是说出物品藏处、确认见上面，或主角仍可继续尝试，event_end_reached=false，stage_evidence 和 result 均留空。
 - 其他事件只要正文满足 event_end_condition 中任一客观结束分支，event_end_reached 就为 true。
 - 仅当 stage.event_budget=1 且 event_end_reached=true 时，result 必须为 "success" 或 "fail"：正文实际实现 stage.goal 时为 "success"，否则为 "fail"。
 - 不是最后事件，或最后事件尚未结束时，result 必须为空字符串。

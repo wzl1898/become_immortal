@@ -1677,6 +1677,18 @@ class StageGuidanceTests(unittest.TestCase):
         fresh = {"goal": "取得玄霄宗外门弟子身份", "event_budget": 3}
         self.assertEqual(game._stage_guidance_candidate(fresh, state), fresh)
 
+    def test_rephrased_failed_breakthrough_is_rejected(self):
+        state = {"director_state": {"stage_history": [{
+            "goal": "以《引气诀》完成引气入体，正式踏入炼气一层",
+            "result": "failed",
+            "ended_turn": 23,
+        }]}}
+        repeated = {"goal": "在前辈的指点下突破到炼气一层", "event_budget": 4}
+        self.assertIsNone(game._stage_guidance_candidate(repeated, state))
+        for goal in ("稳固炼气一层的根基", "从炼气一层突破至炼气二层"):
+            candidate = {"goal": goal, "event_budget": 4}
+            self.assertEqual(game._stage_guidance_candidate(candidate, state), candidate)
+
     def test_budget_zero_stays_settlement_due(self):
         stage = {"goal": "获得《引气诀》", "event_budget": 0}
         self.assertEqual(game._stage_for_generation(stage)["event_budget"], 1)
@@ -1753,6 +1765,7 @@ class StageGuidanceTests(unittest.TestCase):
                     "fulfilled": True, "event_end_reached": True,
                     "viewpoint_updates": [],
                     "evidence": "正文明确写明主角取得并阅读《引气诀》。",
+                    "stage_evidence": "主角取得并阅读《引气诀》。",
                     "result": "success",
                     "violations": [], "note": "",
                 }, ensure_ascii=False)
@@ -1762,6 +1775,13 @@ class StageGuidanceTests(unittest.TestCase):
             with patch.object(game, "complete_chat", fake_complete), patch.object(
                 game.store, "save_director_state"
             ), patch.object(game.store, "save_opportunity_reward_binding"):
+                asyncio.run(game._run_director_audit(
+                    sid, "打开铁盒", "铁盒里什么都没有。", 6, plan
+                ))
+                pending = game._CACHE[sid]["director_state"]
+                self.assertEqual(pending["stage"], stage)
+                self.assertFalse(pending["last_audit"]["event_end_reached"])
+                self.assertEqual(pending["event"]["status"], "active")
                 asyncio.run(game._run_director_audit(
                     sid, "打开铁盒", "主角取得并阅读《引气诀》。", 6, plan
                 ))
@@ -1776,6 +1796,7 @@ class StageGuidanceTests(unittest.TestCase):
             self.assertEqual(len(director["stage_history"]), 1)
             self.assertEqual(director["stage_history"][-1]["result"], "completed")
             self.assertEqual(director["stage_history"][-1]["goal"], "获得《引气诀》")
+            self.assertEqual(director["event"]["status"], "resolved")
         finally:
             game._CACHE.pop(sid, None)
 

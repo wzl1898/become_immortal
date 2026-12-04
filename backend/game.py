@@ -1827,6 +1827,12 @@ def _is_major_stage_goal(goal: str) -> bool:
 
 def _stage_goal_key(goal: str) -> str:
     goal = re.sub(r"[\s《》「」『』。！!]+", "", goal)
+    realm = re.search(
+        r"(?:突破(?:至|到)?|踏入|迈入|晋入|推进至|提升至)(炼气[一二三四五六七八九十\d]+层)(?:$|[，,])",
+        goal,
+    )
+    if realm:
+        return f"达到{realm[1]}"
     return re.sub(r"^(?:取得|获取|赢得)", "获得", goal)
 
 
@@ -3901,9 +3907,14 @@ def _finalize_director_state(state: dict, assistant_content: str) -> None:
         state["director_state"] = director
         return
     action = plan.get("event_action")
+    stage = _normalize_stage(plan.get("stage"))
     if action == "resolve":
-        event["status"] = "resolved"
-        event["ended_turn"] = state["turns"]
+        if stage and stage["event_budget"] == 1:
+            # The final stage event stays playable until its outcome is audited.
+            event["status"] = "active"
+        else:
+            event["status"] = "resolved"
+            event["ended_turn"] = state["turns"]
     elif action == "abandon":
         event["status"] = "abandoned"
         event["ended_turn"] = state["turns"]
@@ -3982,12 +3993,22 @@ async def _run_director_audit(
             turn=turn,
         )
         result = _extract_json_object(raw) or {}
+        stage_snapshot = _normalize_stage(plan.get("stage"))
+        final_stage_event = bool(stage_snapshot and stage_snapshot["event_budget"] == 1)
         agent_event_end_reached = bool(
             result.get("event_end_reached", result.get("end_condition_met", False))
         )
         stage_result = _clean_text(result.get("result"), 16).lower()
         if stage_result not in {"success", "fail"}:
             stage_result = ""
+        stage_quote = _clean_text(result.get("stage_evidence"), 240)
+        stage_end_verified = bool(
+            final_stage_event
+            and agent_event_end_reached
+            and stage_result
+            and stage_quote
+            and (stage_quote in _narration_body(assistant_content) or stage_quote in recent_story)
+        )
         audit = {
             "plan_id": plan.get("plan_id"),
             "turn": turn,
@@ -3995,10 +4016,11 @@ async def _run_director_audit(
             "payoff_triggered": bool(
                 result.get("payoff_triggered", result.get("payoff_delivered", False))
             ),
-            "event_end_reached": agent_event_end_reached,
+            "event_end_reached": stage_end_verified if final_stage_event else agent_event_end_reached,
             "agent_event_end_reached": agent_event_end_reached,
             "evidence": _clean_text(result.get("evidence"), 360),
-            "result": stage_result,
+            "result": stage_result if stage_end_verified else "",
+            "stage_evidence": stage_quote if stage_end_verified else "",
             "violations": _clean_string_list(result.get("violations"), limit=8),
             "note": _clean_text(result.get("note"), 360),
             "viewpoint_updates": _clean_string_list(
@@ -4016,7 +4038,10 @@ async def _run_director_audit(
         # Event-plan mutations require the current plan. Stage settlement below
         # uses its own generation identity so a fast next action cannot erase a
         # valid completion from the preceding narrative.
-        if plan_is_current and current.get("event_ended") and not audit["event_end_reached"]:
+        if (
+            plan_is_current and not final_stage_event
+            and current.get("event_ended") and not audit["event_end_reached"]
+        ):
             audit["event_end_reached"] = True
             audit["event_end_source"] = "progression"
         if plan_is_current:
@@ -4063,16 +4088,10 @@ async def _run_director_audit(
             director["last_payoff"] = triggered
             if current.get("plan_id") == plan.get("plan_id"):
                 current["payoff"] = None
-        stage_snapshot = _normalize_stage(plan.get("stage"))
         audited_generation = _clean_text(plan.get("stage_generation"), 64)
         active_generation = _clean_text(director.get("stage_generation"), 64)
-        final_stage_event_ended = bool(
-            stage_snapshot
-            and stage_snapshot.get("event_budget") == 1
-            and audit["event_end_reached"]
-        )
         if (
-            final_stage_event_ended
+            stage_end_verified
             and audited_generation
             and audited_generation == active_generation
         ):
@@ -4087,7 +4106,7 @@ async def _run_director_audit(
                     "event_budget": active_stage["event_budget"],
                     "result": result_key,
                     "ended_turn": turn,
-                    "evidence": audit["evidence"],
+                    "evidence": stage_quote,
                 })
                 director["stage_history"] = _normalize_stage_history(history)
                 director["stage"] = None
@@ -4095,15 +4114,21 @@ async def _run_director_audit(
                 director["next_event_seed"] = None
                 director["next_event_stage"] = None
                 audit["stage_result"] = result_key
-                if event and event.get("stage_generation") == audited_generation:
+                if event and event.get("id") == plan.get("event_id"):
+                    event["status"] = "resolved"
+                    event["ended_turn"] = turn
                     event.pop("stage_snapshot", None)
                     event.pop("stage_generation", None)
                     director["event"] = event
                 if plan_is_current:
+                    current["event_ended"] = True
+                    current["event_action"] = "resolve"
+                    current["turn_mode"] = "resolve"
                     current["stage"] = copy.deepcopy(stage_snapshot)
                     director["current_plan"] = current
         if (
             plan_is_current
+            and not final_stage_event
             and audit["event_end_reached"]
             and event
             and event.get("id") == plan.get("event_id")
