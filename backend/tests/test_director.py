@@ -1735,7 +1735,7 @@ class StageGuidanceTests(unittest.TestCase):
             "title": "继续寻路", "core": "主角又发现一张地图",
             "benefit": "获得下一处线索", "end_condition": "确认下一处地点",
         }, _context(), {"goal": "获得《引气诀》", "event_budget": 1})
-        self.assertIn("最终结算事件", sanitized["core"])
+        self.assertNotIn("最终结算事件", sanitized["core"])
         self.assertIn("获得《引气诀》", sanitized["end_condition"])
         self.assertNotEqual(sanitized["end_condition"], "确认下一处地点")
 

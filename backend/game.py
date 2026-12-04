@@ -3247,9 +3247,9 @@ def _fallback_event_creation(world_context: dict, stage: dict | None = None) -> 
         if int(stage_snapshot.get("event_budget") or 0) <= 1:
             return {
                 "title": f"{location}阶段收束",
-                "core": f"{location}出现围绕“{goal}”的最终局面，必须在本事件中明确成功或不可逆失败",
-                "benefit": f"让“{goal}”获得明确结果并改变主角后续处境",
-                "end_condition": f"“{goal}”被明确完成，或因不可逆失败被明确终止",
+                "core": f"{location}出现可利用当前已知条件推动“{goal}”的机会",
+                "benefit": f"沿既有进展实际推动“{goal}”",
+                "end_condition": f"正文明确实现“{goal}”，或正文证明该目标已无任何可行途径",
             }
         return {
             "title": f"{location}阶段推进",
@@ -3354,14 +3354,8 @@ def _sanitize_event_creation(
     stage_snapshot = _stage_for_generation(stage)
     if stage_snapshot and stage_snapshot["event_budget"] <= 1:
         goal = stage_snapshot["goal"]
-        sanitized["core"] = _clean_text(
-            f"{sanitized['core']}；这是阶段目标“{goal}”的最终结算事件，"
-            "本事件必须直接形成明确成功或不可逆失败，不得再转入中间调查",
-            300,
-        )
-        sanitized["benefit"] = _clean_text(f"明确结算阶段目标“{goal}”", 240)
         sanitized["end_condition"] = _clean_text(
-            f"阶段目标“{goal}”在正文中被明确完成，或因不可逆失败被明确终止",
+            f"正文明确实现“{goal}”，或正文证明该目标已无任何可行途径",
             300,
         )
     return sanitized
