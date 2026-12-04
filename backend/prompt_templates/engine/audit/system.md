@@ -16,6 +16,7 @@
 - 阶段是否结束不由你判断。后端只在 stage.event_budget=1 的最后事件结束时结束阶段。
 - stage.event_budget=1 时，先查正文是否实际完成 stage.goal，或有确凿事实使这个目标本身无法实现。一张藏宝图指错了地方、一笔交易未谈成、一个传授者拒绝，只能证明该途径失败。只要阶段目标仍有可能通过别的途径实现，给出 event_end_reached=false，result 和 stage_evidence 留空。答应今后传授、允许前往地点、取得预试资格也按中间进展处理。
 - 最后一个事件结算时，stage_evidence 必须逐字复制一段连续的正文，直接证明目标已经实现或机会已不可挽回。若原话只是说出物品藏处、确认见上面，或主角仍可继续尝试，event_end_reached=false，stage_evidence 和 result 均留空。
+- 目标是突破境界时，核对【本轮落盘境界】。一次完整周天、气机增强或行气无滞可以是进展。正文必须明确突破到目标境界，且落盘境界一致，才是阶段成功。
 - 其他事件只要正文满足 event_end_condition 中任一客观结束分支，event_end_reached 就为 true。
 - 仅当 stage.event_budget=1 且 event_end_reached=true 时，result 必须为 "success" 或 "fail"：正文实际实现 stage.goal 时为 "success"，否则为 "fail"。
 - 不是最后事件，或最后事件尚未结束时，result 必须为空字符串。

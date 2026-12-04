@@ -1831,6 +1831,47 @@ class StageGuidanceTests(unittest.TestCase):
         finally:
             game._CACHE.pop(sid, None)
 
+    def test_breakthrough_stage_requires_matching_reconciled_realm(self):
+        sid = "stage-realm-audit-test"
+        goal = "依《引气诀》将修为从炼气一层推进至炼气二层"
+        plan = {
+            "plan_id": "breakthrough-plan", "event_id": "event-1",
+            "stage": {"goal": goal, "event_budget": 1},
+            "stage_generation": "breakthrough-stage",
+        }
+        state = {
+            "turns": 6, "character_state": {"realm": "炼气一层"},
+            "director_state": {
+                "event": _event(status="active", turns=2),
+                "stage": {"goal": goal, "event_budget": 0},
+                "stage_generation": "breakthrough-stage",
+                "current_plan": plan,
+            },
+        }
+
+        async def fake_complete(messages, **kwargs):
+            prose = messages[-1]["content"].split("【本轮剧情正文】\n")[1].split("\n")[0]
+            return json.dumps({
+                "fulfilled": True, "event_end_reached": True,
+                "stage_evidence": prose, "result": "success",
+            }, ensure_ascii=False)
+
+        with patch.dict(game._CACHE, {sid: state}), patch.object(
+            game, "complete_chat", fake_complete,
+        ), patch.object(game.store, "save_director_state"), patch.object(
+            game.store, "save_opportunity_reward_binding",
+        ):
+            asyncio.run(game._run_director_audit(
+                sid, "行气", "一周天圆满，气机厚了一分。", 6, plan,
+            ))
+            self.assertEqual(state["director_state"]["stage_history"], [])
+            self.assertFalse(state["director_state"]["last_audit"]["event_end_reached"])
+            state["character_state"]["realm"] = "炼气二层"
+            asyncio.run(game._run_director_audit(
+                sid, "冲关", "丹田气机一震，你踏入了炼气二层。", 7, plan,
+            ))
+            self.assertEqual(state["director_state"]["stage_history"][-1]["result"], "completed")
+
 
 if __name__ == "__main__":
     unittest.main()

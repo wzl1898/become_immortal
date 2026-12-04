@@ -1825,14 +1825,20 @@ def _is_major_stage_goal(goal: str) -> bool:
     )
 
 
+def _stage_realm_target(goal: str) -> str:
+    realm = re.search(
+        r"(?:突破(?:至|到)?|踏入|迈入|晋入|推进至|提升至)"
+        r"(炼气[一二三四五六七八九十\d]+层)(?:$|[，,。！!]|并稳固)",
+        goal.strip(),
+    )
+    return realm[1] if realm else ""
+
+
 def _stage_goal_key(goal: str, card: dict) -> str:
     goal = re.sub(r"[\s《》「」『』。！!]+", "", goal)
-    realm = re.search(
-        r"(?:突破(?:至|到)?|踏入|迈入|晋入|推进至|提升至)(炼气[一二三四五六七八九十\d]+层)(?:$|[，,])",
-        goal,
-    )
+    realm = _stage_realm_target(goal)
     if realm:
-        return f"达到{realm[1]}"
+        return f"达到{realm}"
     for reward in card["world"]["rewards"]:
         name = re.escape(reward["name"])
         if re.search(
@@ -3985,6 +3991,8 @@ async def _run_director_audit(
 ) -> None:
     try:
         state = _get(session_id)
+        character = (state or {}).get("character_state") or {}
+        settled_realm = _clean_text(character.get("realm"), 80)
         transcript = (state or {}).get("transcript") or []
         # 开场只有旁白，此后每回合一条玩家行动和一条正文。排除正在审计及之后的回合。
         recent_story = _recent_scene(transcript[:max(0, 2 * turn - 3)])
@@ -4003,6 +4011,7 @@ async def _run_director_audit(
                         user_content or "（新存档开场，玩家尚未行动）",
                         assistant_content,
                         recent_story,
+                        settled_realm,
                     ),
                 },
             ],
@@ -4020,6 +4029,7 @@ async def _run_director_audit(
         result = _extract_json_object(raw) or {}
         stage_snapshot = _normalize_stage(plan.get("stage"))
         final_stage_event = bool(stage_snapshot and stage_snapshot["event_budget"] == 1)
+        realm_target = _stage_realm_target(stage_snapshot["goal"]) if final_stage_event else ""
         agent_event_end_reached = bool(
             result.get("event_end_reached", result.get("end_condition_met", False))
         )
@@ -4033,6 +4043,7 @@ async def _run_director_audit(
             and stage_result
             and stage_quote
             and (stage_quote in _narration_body(assistant_content) or stage_quote in recent_story)
+            and (stage_result != "success" or not realm_target or settled_realm == realm_target)
         )
         audit = {
             "plan_id": plan.get("plan_id"),
@@ -4261,6 +4272,7 @@ def _compact_audit_plan(plan: dict) -> dict:
 
 def _director_audit_prompt(
     plan: dict, action: str, assistant_content: str, recent_story: str = "",
+    settled_realm: str = "",
 ) -> str:
     status = _STATUS_RE.search(assistant_content)
     parts = [
@@ -4270,6 +4282,7 @@ def _director_audit_prompt(
             action=action,
             recent_story=recent_story or '（暂无）',
             narrative=_narration_body(assistant_content),
+            settled_realm=settled_realm or '（无记录）',
         )
     ]
     if status:

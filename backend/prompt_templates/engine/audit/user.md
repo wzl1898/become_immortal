@@ -9,3 +9,6 @@ ${recent_story}
 
 【本轮剧情正文】
 ${narrative}
+
+【本轮落盘境界】
+${settled_realm}
