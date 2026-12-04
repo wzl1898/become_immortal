@@ -1825,7 +1825,7 @@ def _is_major_stage_goal(goal: str) -> bool:
     )
 
 
-def _stage_goal_key(goal: str) -> str:
+def _stage_goal_key(goal: str, card: dict) -> str:
     goal = re.sub(r"[\s《》「」『』。！!]+", "", goal)
     realm = re.search(
         r"(?:突破(?:至|到)?|踏入|迈入|晋入|推进至|提升至)(炼气[一二三四五六七八九十\d]+层)(?:$|[，,])",
@@ -1833,19 +1833,29 @@ def _stage_goal_key(goal: str) -> str:
     )
     if realm:
         return f"达到{realm[1]}"
+    for reward in card["world"]["rewards"]:
+        name = re.escape(reward["name"])
+        if re.search(
+            rf"(?:获得|取得|获取|购得|买到)(?:完整的?)?{name}"
+            r"(?:功法实物|完整传授|抄本|全本|功法|实物)?$",
+            goal,
+        ):
+            return f"获得{reward['name']}"
     return re.sub(r"^(?:取得|获取|赢得)", "获得", goal)
 
 
 def _archived_stage_keys(state: dict) -> set[str]:
     director = _dynamic_director_state(state.get("director_state"))
+    card = _card(state)
     return {
-        _stage_goal_key(item["goal"])
+        _stage_goal_key(item["goal"], card)
         for item in director.get("stage_history") or []
     }
 
 
 def _fallback_stage_guidance(state: dict, world_context: dict) -> dict | None:
     archived_goals = _archived_stage_keys(state)
+    card = _card(state)
     rewards = world_context.get("reward_candidates") if isinstance(world_context, dict) else []
     arts = str((state.get("character_state") or {}).get("cultivation_arts") or "")
     for row in rewards or []:
@@ -1853,11 +1863,11 @@ def _fallback_stage_guidance(state: dict, world_context: dict) -> dict | None:
         if not reward or reward in arts:
             continue
         goal = f"获得《{reward}》"
-        if _stage_goal_key(goal) not in archived_goals:
+        if _stage_goal_key(goal, card) not in archived_goals:
             return {"goal": goal, "event_budget": 4}
     card_name = _clean_text(_card(state).get("name"), 80) or "当前世界"
     goal = f"在{card_name}中取得足以长期改变主角处境的身份、能力或重要关系"
-    if _stage_goal_key(goal) not in archived_goals:
+    if _stage_goal_key(goal, card) not in archived_goals:
         return {"goal": goal, "event_budget": 4}
     return None
 
@@ -1866,7 +1876,7 @@ def _stage_guidance_candidate(result: dict | None, state: dict) -> dict | None:
     if not isinstance(result, dict):
         return None
     goal = _clean_text(result.get("goal"), 240)
-    if not _is_major_stage_goal(goal) or _stage_goal_key(goal) in _archived_stage_keys(state):
+    if not _is_major_stage_goal(goal) or _stage_goal_key(goal, _card(state)) in _archived_stage_keys(state):
         return None
     try:
         budget = int(result.get("event_budget"))

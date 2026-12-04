@@ -14,7 +14,7 @@
 - 骨架要求 resolve 时，正文必须给明确成功、失败、代价、完整答案或确定安全，不能用新悬念代替。
 - event_end_reached 依据骨架中独立的 event_end_condition 字段判断。event_core 和 beats 可以描述中途进展，其中的约定、提议或预期结果均不能用于替代正式结束条件。
 - 阶段是否结束不由你判断。后端只在 stage.event_budget=1 的最后事件结束时结束阶段。
-- stage.event_budget=1 时，先查正文是否实际完成 stage.goal，或发生了明确阻断该目标、当前事件已无法挽回的事实。答应今后传授、允许前往地点、取得预试资格时，按正文进展判 event_end_reached=false。
+- stage.event_budget=1 时，先查正文是否实际完成 stage.goal，或有确凿事实使这个目标本身无法实现。一张藏宝图指错了地方、一笔交易未谈成、一个传授者拒绝，只能证明该途径失败。只要阶段目标仍有可能通过别的途径实现，给出 event_end_reached=false，result 和 stage_evidence 留空。答应今后传授、允许前往地点、取得预试资格也按中间进展处理。
 - 最后一个事件结算时，stage_evidence 必须逐字复制一段连续的正文，直接证明目标已经实现或机会已不可挽回。若原话只是说出物品藏处、确认见上面，或主角仍可继续尝试，event_end_reached=false，stage_evidence 和 result 均留空。
 - 其他事件只要正文满足 event_end_condition 中任一客观结束分支，event_end_reached 就为 true。
 - 仅当 stage.event_budget=1 且 event_end_reached=true 时，result 必须为 "success" 或 "fail"：正文实际实现 stage.goal 时为 "success"，否则为 "fail"。

@@ -1672,6 +1672,8 @@ class StageGuidanceTests(unittest.TestCase):
         }]}}
         repeated = {"goal": "取得引气诀。", "event_budget": 3}
         self.assertIsNone(game._stage_guidance_candidate(repeated, state))
+        rephrased = {"goal": "在青溪镇取得《引气诀》功法实物", "event_budget": 3}
+        self.assertIsNone(game._stage_guidance_candidate(rephrased, state))
         fallback = game._fallback_stage_guidance(state, _context())
         self.assertNotIn("引气诀", fallback["goal"])
         fresh = {"goal": "取得玄霄宗外门弟子身份", "event_budget": 3}
