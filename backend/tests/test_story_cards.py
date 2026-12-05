@@ -269,25 +269,20 @@ class StoryCardTests(unittest.TestCase):
         self.assertEqual(state["energy"], "疲惫")
         self.assertNotIn("spiritual_power", state)
 
-    def test_state_reconcile_accepts_verbatim_fragments_across_paragraphs(self):
+    def test_state_reconcile_accepts_valid_updates_without_matching_evidence(self):
         sid = self.create("xiuxian")
         narration = ("你把三百文尽数推到柜面。\n\n孙掌柜收进钱匣。"
                      "\n\n你走出药铺，怀里只剩一只空钱袋。")
         result = {
-            "updates": {"resources": "铜钱零文", "health": "受伤", "condition": "疲惫"},
-            "evidence": {
-                "resources": "你把三百文尽数推到柜面。……你走出药铺，怀里只剩一只空钱袋。",
-                "health": ["你走出药铺", "孙掌柜收进钱匣"],
-                "condition": "正文中没有出现的证据",
-            },
+            "updates": {"resources": "铜钱零文", "health": "疲惫", "condition": "无伤，略感乏力"},
+            "evidence": {"resources": "已支付全部铜钱。", "health": ["你走出药铺"]},
         }
         with patch.object(game, "complete_chat", new=AsyncMock(return_value=json.dumps(result))):
             actual = asyncio.run(game.reconcile_character_state_from_text(sid, narration))
-        self.assertEqual(actual["updates"], {"resources": "铜钱零文"})
-        self.assertEqual(store.load(sid)["character_state"]["resources"], "铜钱零文")
-        self.assertTrue(game._validated_state_evidence(narration, ["孙掌柜收进钱匣。", "怀里只剩一只空钱袋。"]))
-        self.assertTrue(game._validated_state_evidence(narration, "柜面。孙掌柜收进钱匣。"))
-        self.assertFalse(game._validated_state_evidence(narration, ["孙掌柜收进钱匣。", "你的伤口流血"]))
+        self.assertEqual(actual["updates"], result["updates"])
+        persisted = store.load(sid)["character_state"]
+        for key, value in result["updates"].items():
+            self.assertEqual(persisted[key], value)
 
     def test_legacy_migration_preserves_history_location_and_custom_world(self):
         sid = self.create("xiuxian")
