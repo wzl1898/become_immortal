@@ -144,14 +144,19 @@ async def _answer_inquiry(sid: str, question: str):
     if not answer.strip():
         yield _sse("error", {"message": "模型没有返回可显示的问询答案，请重试。"})
         return
+    try:
+        game.commit_inquiry_memory(sid, question, answer)
+    except ValueError as exc:
+        yield _sse("error", {"message": str(exc)})
+        return
     yield _sse("delta", {"text": answer})
-    game.commit_inquiry_memory(sid, question, answer)
     yield _sse("done", {})
 
 
 class NewGameBody(BaseModel):
     name: str | None = None
     story_card_id: str = story_cards.DEFAULT_CARD_ID
+    memory_mode: str = "rag"
 
 
 class RenameBody(BaseModel):
@@ -431,7 +436,7 @@ async def new_game(
     name = (body.name.strip() if body and body.name else "") or None
     card_id = body.story_card_id if body else story_cards.DEFAULT_CARD_ID
     try:
-        sid = game.create_session(name, user_id, card_id)
+        sid = game.create_session(name, user_id, card_id, memory_mode=body.memory_mode if body else "rag")
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     card = game.get_story_card_info(sid)
@@ -440,6 +445,7 @@ async def new_game(
         "session_id": sid,
         "name": name or card["default_save_name"],
         "story_card": card,
+        "memory_mode": persisted.get("memory_mode", "rag"),
         "character_state": game.get_character_state(sid),
         "world_state": game.get_world_state(sid),
         "turns": int(persisted.get("turns") or 0),
@@ -479,6 +485,7 @@ async def load(
     return {
         "session_id": sid,
         "story_card": game.get_story_card_info(sid),
+        "memory_mode": persisted.get("memory_mode", "rag"),
         "transcript": transcript,
         "character_state": game.get_character_state(sid) or {},
         "world_memory": game.get_world_memory(sid) or [],
@@ -705,6 +712,7 @@ class WorldMemoryDeleteBody(BaseModel):
 def _inquiry_response(sid: str, q: str, user_id: str) -> StreamingResponse:
     if not game.owned_by(sid, user_id):
         raise HTTPException(404, "会话不存在，请重新开始")
+    game.reload_persisted_state(sid)
     q = (q or "").strip()
     if not q:
         raise HTTPException(400, "问题不能为空")
@@ -736,6 +744,8 @@ async def world_memory(
     sid: str, user_id: str = Header(alias="X-User-ID")
 ):
     _require_owned(sid, _user_id(user_id))
+    if temporal_service.enabled():
+        game.reload_persisted_state(sid)
     items = game.get_world_memory(sid)
     if items is None:
         raise HTTPException(404, "存档不存在")
@@ -861,6 +871,7 @@ async def world_memory_delete(
     user_id: str = Header(alias="X-User-ID"),
 ):
     _require_owned(body.sid, _user_id(user_id))
+    game.reload_persisted_state(body.sid)
     items = game.delete_world_memory(body.sid, body.index)
     if items is None:
         raise HTTPException(404, "世界记忆不存在")

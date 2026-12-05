@@ -12,7 +12,7 @@
 - **可取消与可恢复**：生成期间可取消当前回合并立即重新输入；刷新页面会重新附着持久 SSE，模型节点失败会按策略重试。
 - **用户隔离**：访问页面后必须先输入 `userid`，每个用户只会看到和操作自己的存档；已有存档使用 `default` 进入。
 - **主角状态与物品记忆**：AI 每回合输出身体状态与关键物件，后端保存最新版主角状态并维护物品影子库；状态和近期相关物品会注入后续生成，冷物品收进折叠区，玩家提及时再召回。
-- **世界记忆**：点「记忆」可查看长期剧情事实，也可打听主角此刻理应知道的背景；问答与每轮提取出的关键情节会按需召回，约束后续剧情。
+- **世界记忆**：新建存档时可选择 RAG 或 AgeMem。RAG 保留固定召回及历史窗口，AgeMem 在回合前统一检索、回合后通过六种记忆工具维护长期记忆和共享 STM。点「记忆」可查看长期事实并询问主角理应知道的背景。
 - **长期爽点**：爽点 Agent 在多轮之间维护一个尚未触发的高价值机缘或突破，并按剧情为现有世界机会动态关联故事卡中的技能、装备或身份等奖励；只有玩家满足明确条件且正文实际兑现后，异步审计才将其标记为已触发。
 
 ## 技术栈
@@ -55,7 +55,7 @@ docker compose up -d
 
 ```bash
 ./story health
-./story saves create --user agent-test --card orbital
+./story saves create --user agent-test --card orbital --memory-mode agemem
 ./story runs list SAVE_ID --user agent-test
 ./story runs cancel RUN_ID --user agent-test
 ./story runs rerun RUN_ID narrative --mode current --user agent-test
@@ -76,6 +76,8 @@ docker compose up -d
 | `LLM_MODEL` | 模型名 | `deepseek-v4-flash` / `claude-sonnet-5` |
 | `LLM_TEMPERATURE` | 采样温度，叙事建议 0.8~1.0 | `0.9` |
 | `LLM_MAX_TOKENS` | 单次回复最大 token | `2048` |
+| `MEMORY_LLM_*` | AgeMem 记忆 Agent 配置，默认继承主模型 | 未设置 |
+| `AGEMEM_CONTEXT_CHARS` | 共享 STM 文本预算，默认 6000 字符 | `6000` |
 | `DIRECTOR_LLM_*` | 可选的独立导演模型配置；协议、地址、Key、模型默认继承主模型 | 未设置 |
 | `DIRECTOR_EVENT_MAX_TOKENS` | 事件 Agent 结构化输出上限 | `350` |
 | `DIRECTOR_PAYOFF_MAX_TOKENS` | 爽点 Agent 两字段输出上限 | `250` |
@@ -92,7 +94,7 @@ docker compose up -d
 
 旧配置 `DIRECTOR_LLM_MAX_TOKENS` 仍兼容：未设置三个专职 Agent 上限时，它会作为共同上限。
 
-LLM 请求会写入 SQLite 的 `llm_request_metrics` 表，包含请求类型、模型、耗时、状态、字符量及供应商返回的缓存命中/未命中 token。剧情历史每 10 轮更新一次阶段摘要，并保留最近 16 轮原文。
+LLM 请求会写入 SQLite 的 `llm_request_metrics` 表，包含请求类型、模型、耗时、状态、字符量及供应商返回的缓存命中/未命中 token。RAG 模式的剧情历史每 10 轮更新一次阶段摘要，并保留最近 16 轮原文。AgeMem 模式由记忆 Agent 管理 STM，长期记忆保存在 memory_items，操作记录保存在 memory_operations。PostgreSQL 使用 pgvector 计算余弦距离，缺少向量扩展或模型时降级为本地检索。旧存档默认 RAG。已有 PostgreSQL 数据卷升级到 pgvector 镜像后须由数据库管理员在应用数据库执行 `CREATE EXTENSION IF NOT EXISTS vector;`。
 | `EMBED_CACHE_DIR` | fastembed 模型缓存目录 | `backend/data/fastembed_cache` |
 
 两种协议示例：

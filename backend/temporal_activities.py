@@ -388,7 +388,9 @@ async def _postprocess_turn(run_id: str) -> dict:
         raise ApplicationError("run not found", non_retryable=True)
     observer = await run_store.get_node(run_id, "observer")
     if observer and observer["status"] == "completed":
-        return {"completed": True}
+        memory = await run_store.get_node(run_id, "memory")
+        if memory and memory["status"] in {"completed", "reused"}:
+            return {"completed": True}
     narrative_node = await run_store.get_node(run_id, "narrative")
     narrative = ((narrative_node or {}).get("normalized_output") or {}).get("text")
     if not isinstance(narrative, str) or not narrative.strip():
@@ -398,6 +400,11 @@ async def _postprocess_turn(run_id: str) -> dict:
     state = game._get(sid)
     if state is None:
         raise ApplicationError("branch save is missing", non_retryable=True)
+    if state.get("memory_mode") == "agemem" and activity.info().attempt > 1:
+        prior = await run_store.get_snapshot(run_id, "memory", "before")
+        if prior is not None:
+            store.restore_run_clone(sid, prior["state"])
+            state = game.reload_persisted_state(sid)
     before = _branch_snapshot(sid, narrative=narrative)
     for node_key in POSTPROCESSING_NODES:
         node = await run_store.get_node(run_id, node_key)

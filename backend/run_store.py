@@ -69,6 +69,8 @@ TRACE_NODE_MAP = {
     "narrative_observer": "observer",
     "director_audit": "audit",
     "memory_extract": "memory",
+    "memory_maintain": "memory",
+    "memory_retrieve": "memory",
     "next_event": "next_event",
 }
 
@@ -906,6 +908,9 @@ async def commit_shadow(run_id: str, shadow_sid: str) -> dict:
         "lore",
         "character_state",
         "world_memory",
+        "memory_mode",
+        "stm",
+        "memory_selection",
         "world_entities",
         "inventory",
         "director_state",
@@ -1047,6 +1052,7 @@ async def _copy_shadow_tables(
     connection: AsyncConnection, shadow_sid: str, canonical_sid: str
 ) -> None:
     for table in (
+        db.memory_items,
         db.save_player_location,
         db.save_world_time,
         db.save_player_knowledge,
@@ -1072,7 +1078,7 @@ async def _copy_shadow_tables(
     # Re-home diagnostics instead of copying them. The live trace API exposes
     # these rows while they belong to the shadow save, so preserving IDs keeps
     # the same frontend record stable across the final commit.
-    for table in (db.llm_request_metrics, db.agent_traces):
+    for table in (db.llm_request_metrics, db.agent_traces, db.memory_operations):
         await connection.execute(
             update(table)
             .where(table.c.save_id == shadow_sid)

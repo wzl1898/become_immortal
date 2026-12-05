@@ -261,6 +261,8 @@ const LLM_REQUEST_LABELS = {
   director_skeleton: "导演骨架 Agent",
   narrative: "剧情生成",
   memory_extract: "记忆提取",
+  memory_retrieve: "记忆检索",
+  memory_maintain: "记忆维护",
   director_audit: "执行审计",
   narrative_observer: "观察层",
   guidance_conflict: "引导层",
@@ -733,7 +735,7 @@ async function newGame(storyCardId) {
     const data = await fetchJSON("/api/new", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ story_card_id: storyCardId }),
+      body: JSON.stringify({ story_card_id: storyCardId, memory_mode: document.getElementById("memory-mode").value }),
     });
     created = true;
     storyCardDialog.close();
@@ -896,7 +898,7 @@ function renderSaveItem(s) {
       <button class="del">删除</button>
     </div>`;
   li.querySelector(".name").textContent = s.name;
-  li.querySelector(".preview").textContent = `${s.story_card?.name || ""} · ${s.preview || "（尚未开始）"}`;
+  li.querySelector(".preview").textContent = `${s.story_card?.name || ""} · ${s.memory_mode === "agemem" ? "AgeMem" : "RAG"} · ${s.preview || "（尚未开始）"}`;
   li.querySelector(".load").addEventListener("click", () => loadGame(s.id, s.name));
   li.querySelector(".ren").addEventListener("click", () => renameSave(s));
   li.querySelector(".del").addEventListener("click", () => deleteSave(s));

@@ -51,6 +51,9 @@ saves = _table(
     Column("lore", Text, nullable=False, server_default="[]"),
     Column("character_state", Text, nullable=False, server_default="{}"),
     Column("world_memory", Text, nullable=False, server_default="[]"),
+    Column("memory_mode", String(16), nullable=False, server_default="rag"),
+    Column("stm", JSON_PAYLOAD, nullable=False, server_default="[]"),
+    Column("memory_selection", JSON_PAYLOAD, nullable=False, server_default="[]"),
     Column("world_entities", Text, nullable=False, server_default="{}"),
     Column("inventory", Text, nullable=False, server_default="[]"),
     Column("director_state", Text, nullable=False, server_default="{}"),
@@ -63,6 +66,26 @@ saves = _table(
     Column("updated_at", Float, nullable=False),
 )
 Index("idx_saves_user_updated", saves.c.user_id, saves.c.updated_at.desc())
+
+
+memory_items = _table(
+    "memory_items",
+    Column("save_id", String(64), ForeignKey("saves.id", ondelete="CASCADE"), primary_key=True),
+    Column("id", String(64), primary_key=True),
+    Column("content", Text, nullable=False),
+    Column("embedding", Text),
+    Column("embedding_model", Text),
+    Column("position", Integer, nullable=False),
+    Column("payload", Text, nullable=False),
+)
+
+memory_operations = _table(
+    "memory_operations",
+    Column("save_id", String(64), ForeignKey("saves.id", ondelete="CASCADE"), primary_key=True),
+    Column("id", String(64), primary_key=True),
+    Column("turn", Integer, nullable=False),
+    Column("payload", Text, nullable=False),
+)
 
 
 world_meta = _table(

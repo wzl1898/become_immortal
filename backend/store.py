@@ -17,6 +17,7 @@ import time
 import uuid
 
 import db
+import embed
 
 import story_cards
 
@@ -118,7 +119,14 @@ def _conn() -> sqlite3.Connection | _PostgresConnection:
 def init() -> None:
     """建表（幂等），并对老库补齐新列。"""
     if db.is_postgres():
-        db.metadata.create_all(bind=db.make_sync_engine())
+        engine = db.make_sync_engine()
+        with engine.begin() as connection:
+            db.metadata.create_all(bind=connection)
+            if connection.exec_driver_sql("SELECT 1 FROM pg_available_extensions WHERE name='vector' AND (SELECT rolsuper FROM pg_roles WHERE rolname=current_user)").first():
+                connection.exec_driver_sql("CREATE EXTENSION IF NOT EXISTS vector")
+            for column, definition in (("memory_mode", "VARCHAR(16) NOT NULL DEFAULT 'rag'"), ("stm", "JSONB NOT NULL DEFAULT '[]'"), ("memory_selection", "JSONB NOT NULL DEFAULT '[]'")):
+                connection.exec_driver_sql(f"ALTER TABLE saves ADD COLUMN IF NOT EXISTS {column} {definition}")
+        engine.dispose()
         with _conn() as conn:
             _seed_world(conn)
             _migrate_story_cards(conn)
@@ -262,6 +270,16 @@ def init() -> None:
             "CREATE INDEX IF NOT EXISTS idx_save_opportunity_rewards_save "
             "ON save_opportunity_rewards(save_id, status)"
         )
+        for column, definition in (("memory_mode", "TEXT NOT NULL DEFAULT 'rag'"), ("stm", "TEXT NOT NULL DEFAULT '[]'"), ("memory_selection", "TEXT NOT NULL DEFAULT '[]'")):
+            if column not in cols:
+                conn.execute(f"ALTER TABLE saves ADD COLUMN {column} {definition}")
+        conn.execute("""CREATE TABLE IF NOT EXISTS memory_items (
+            save_id TEXT NOT NULL REFERENCES saves(id) ON DELETE CASCADE,
+            id TEXT NOT NULL, content TEXT NOT NULL, embedding TEXT, embedding_model TEXT,
+            position INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY (save_id, id))""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS memory_operations (
+            save_id TEXT NOT NULL REFERENCES saves(id) ON DELETE CASCADE,
+            id TEXT NOT NULL, turn INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY (save_id, id))""")
         _init_world_tables(conn)
         _migrate_story_cards(conn)
         _migrate_lore_to_world_memory(conn)
@@ -381,8 +399,11 @@ def create(
     user_id: str = DEFAULT_USER_ID,
     *,
     story_card: dict | None = None,
+    memory_mode: str = "rag",
 ) -> str:
     """Create a save with a validated world snapshot, before any model call."""
+    if memory_mode not in {"rag", "agemem"}:
+        raise ValueError("无效记忆模式")
     card = story_card if story_card is not None else story_cards.get()
     story_cards.validate(card)
     sid = uuid.uuid4().hex
@@ -390,8 +411,8 @@ def create(
     character = {field["key"]: field["initial"] for field in card["status_fields"]}
     with _conn() as conn:
         conn.execute(
-            "INSERT INTO saves (id, user_id, name, messages, transcript, turns, lore, inventory, character_state, story_card, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, '[]', 0, '[]', ?, ?, ?, ?, ?)",
+            "INSERT INTO saves (id, user_id, name, messages, transcript, turns, lore, inventory, character_state, story_card, memory_mode, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, '[]', 0, '[]', ?, ?, ?, ?, ?, ?)",
             (
                 sid,
                 user_id,
@@ -400,6 +421,7 @@ def create(
                 json.dumps(story_cards.initial_inventory(card), ensure_ascii=False),
                 json.dumps(character, ensure_ascii=False),
                 json.dumps(card, ensure_ascii=False),
+                memory_mode,
                 now,
                 now,
             ),
@@ -915,7 +937,7 @@ def upsert_knowledge(
         )
 
 
-def save_state(sid: str, messages: list[dict], transcript: list[dict], turns: int) -> None:
+def save_state(sid: str, messages: list[dict], transcript: list[dict], turns: int, *, stm=None) -> None:
     """覆盖写入某存档的当前状态（每手落盘）。"""
     with _conn() as conn:
         conn.execute(
@@ -928,6 +950,9 @@ def save_state(sid: str, messages: list[dict], transcript: list[dict], turns: in
                 sid,
             ),
         )
+
+        if stm is not None:
+            conn.execute("UPDATE saves SET stm=? WHERE id=?", (_json_value(stm), sid))
 
 
 def save_stage_summary(sid: str, summary: str, summary_turn: int) -> None:
@@ -1160,6 +1185,84 @@ def save_lore(sid: str, lore: list[dict]) -> None:
         )
 
 
+def _json_value(value):
+    if db.is_postgres():
+        from psycopg.types.json import Jsonb
+        return Jsonb(value)
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _decode_json(value):
+    return json.loads(value) if isinstance(value, str) else value
+
+
+def _memory_records(conn, sid: str) -> list[dict]:
+    return [dict(row) for row in conn.execute(
+        "SELECT id, content, embedding, embedding_model, position, payload FROM memory_items WHERE save_id=? ORDER BY position, id", (sid,)
+    ).fetchall()]
+
+
+def _insert_memory_record(conn, sid: str, record: dict) -> None:
+    conn.execute(
+        "INSERT INTO memory_items (save_id,id,content,embedding,embedding_model,position,payload) VALUES (?,?,?,?,?,?,?)",
+        (sid, *(record[key] for key in ("id", "content", "embedding", "embedding_model", "position", "payload"))),
+    )
+
+
+def save_agemem(sid: str, *, items=None, stm=None, entities=None, selection=None, operations=(), expected_turn=None, outside_run=False, expected_items=None) -> bool:
+    """Persist a complete memory step atomically; shadow saves are committed by Temporal."""
+    with _conn() as conn:
+        lock = " FOR UPDATE" if db.is_postgres() else ""
+        row = conn.execute("SELECT memory_mode, turns, active_run_id FROM saves WHERE id=?" + lock, (sid,)).fetchone()
+        if not row or row["memory_mode"] != "agemem":
+            return False
+        if expected_turn is not None and row["turns"] != expected_turn:
+            return False
+        if outside_run and row["active_run_id"]:
+            return False
+        if items is not None:
+            records = _memory_records(conn, sid)
+            if expected_items is not None and [json.loads(r["payload"]) for r in records] != expected_items:
+                return False
+            existing = {r["id"]: r for r in records}
+            conn.execute("DELETE FROM memory_items WHERE save_id=?", (sid,))
+            for position, item in enumerate(items):
+                content = str(item.get("text") or "")
+                old = existing.get(item["id"], {})
+                if old.get("content") == content and old.get("embedding_model") == embed.MODEL_NAME:
+                    vector = old["embedding"]
+                else:
+                    vectors = embed.embed([content])
+                    vector = json.dumps([float(value) for value in vectors[0]]) if vectors else None
+                _insert_memory_record(conn, sid, {"id": item["id"], "content": content,
+                    "embedding": vector, "embedding_model": embed.MODEL_NAME if vector else None,
+                    "position": position, "payload": json.dumps(item, ensure_ascii=False)})
+        if stm is not None:
+            conn.execute("UPDATE saves SET stm=? WHERE id=?", (_json_value(stm), sid))
+        if entities is not None:
+            conn.execute("UPDATE saves SET world_entities=? WHERE id=?", (json.dumps(entities, ensure_ascii=False), sid))
+        if selection is not None:
+            conn.execute("UPDATE saves SET memory_selection=? WHERE id=?", (_json_value(selection), sid))
+        for operation in operations:
+            conn.execute("INSERT INTO memory_operations (save_id,id,turn,payload) VALUES (?,?,?,?)",
+                (sid, uuid.uuid4().hex, row["turns"], json.dumps(operation, ensure_ascii=False)))
+        return True
+
+
+def agemem_rank(sid: str, query: str, limit: int) -> list[str]:
+    vectors = embed.embed([query])
+    if not vectors or not db.is_postgres():
+        return []
+    with _conn() as conn:
+        extension = conn.execute("SELECT 1 FROM pg_extension WHERE extname='vector'").fetchone()
+        if not extension:
+            return []
+        rows = conn.execute("""SELECT id FROM memory_items WHERE save_id=? AND embedding IS NOT NULL
+            AND embedding_model=? ORDER BY CAST(embedding AS vector) <=> CAST(? AS vector), id LIMIT ?""",
+            (sid, embed.MODEL_NAME, json.dumps([float(value) for value in vectors[0]]), limit)).fetchall()
+        return [row["id"] for row in rows]
+
+
 def save_world_memory(sid: str, world_memory: list[dict]) -> None:
     """只更新世界记忆。"""
     with _conn() as conn:
@@ -1320,19 +1423,25 @@ def list_opportunity_reward_bindings(sid: str) -> list[dict]:
 def load(sid: str) -> dict | None:
     """读取单个存档的完整数据；不存在返回 None。"""
     with _conn() as conn:
-        row = conn.execute("SELECT * FROM saves WHERE id=?", (sid,)).fetchone()
-    if row is None:
-        return None
+        lock = " FOR SHARE" if db.is_postgres() else ""
+        row = conn.execute("SELECT * FROM saves WHERE id=?" + lock, (sid,)).fetchone()
+        if row is None:
+            return None
+        records = _memory_records(conn, sid) if row["memory_mode"] == "agemem" else []
     return {
         "id": row["id"],
         "name": row["name"],
+        "memory_mode": row["memory_mode"],
+        "stm": _decode_json(row["stm"]),
+        "memory_selection": _decode_json(row["memory_selection"]),
+        "memory_records": records,
         "story_card": json.loads(row["story_card"]),
         "messages": json.loads(row["messages"]),
         "transcript": json.loads(row["transcript"]),
         "turns": row["turns"],
         "lore": json.loads(row["lore"] or "[]"),
         "character_state": json.loads(row["character_state"] or "{}"),
-        "world_memory": json.loads(row["world_memory"] or "[]"),
+        "world_memory": [json.loads(r["payload"]) for r in records] if row["memory_mode"] == "agemem" else json.loads(row["world_memory"] or "[]"),
         "world_entities": json.loads(row["world_entities"] or "{}"),
         "inventory": json.loads(row["inventory"] or "[]"),
         "director_state": json.loads(row["director_state"] or "{}"),
@@ -1356,7 +1465,7 @@ def clone_for_run(sid: str, shadow_sid: str) -> None:
     save_columns = (
         "name, messages, transcript, turns, lore, character_state, world_memory, "
         "world_entities, inventory, director_state, stage_summary, summary_turn, "
-        "story_card"
+        "story_card, memory_mode, stm, memory_selection"
     )
     with _conn() as conn:
         existing = conn.execute("SELECT 1 FROM saves WHERE id=?", (shadow_sid,)).fetchone()
@@ -1375,6 +1484,8 @@ def clone_for_run(sid: str, shadow_sid: str) -> None:
         if conn.execute("SELECT 1 FROM saves WHERE id=?", (shadow_sid,)).fetchone() is None:
             raise ValueError("存档不存在")
         copy_specs = (
+            ("memory_items", "id, content, embedding, embedding_model, position, payload"),
+
             (
                 "save_player_location",
                 "region_id, location_id, site_name, location_state, intended_destination_id, lost_risk, updated_at",
@@ -1419,6 +1530,8 @@ def clone_for_run(sid: str, shadow_sid: str) -> None:
 def delete_run_clone(shadow_sid: str) -> None:
     with _conn() as conn:
         for table in (
+            "memory_operations",
+            "memory_items",
             "save_opportunity_rewards",
             "save_realm_states",
             "save_opportunity_states",
@@ -1446,7 +1559,7 @@ def restore_run_clone(shadow_sid: str, snapshot: dict) -> None:
             """
             UPDATE saves SET messages=?, transcript=?, turns=?, lore=?,
                 character_state=?, world_memory=?, world_entities=?, inventory=?,
-                director_state=?, stage_summary=?, summary_turn=?, updated_at=?
+                director_state=?, stage_summary=?, summary_turn=?, memory_mode=?, stm=?, memory_selection=?, updated_at=?
             WHERE id=?
             """,
             (
@@ -1461,10 +1574,16 @@ def restore_run_clone(shadow_sid: str, snapshot: dict) -> None:
                 encoded("director_state", {}),
                 str(save.get("stage_summary") or ""),
                 int(save.get("summary_turn") or 0),
+                save.get("memory_mode", "rag"),
+                _json_value(save.get("stm", [])),
+                _json_value(save.get("memory_selection", [])),
                 time.time(),
                 shadow_sid,
             ),
         )
+        conn.execute("DELETE FROM memory_items WHERE save_id=?", (shadow_sid,))
+        for record in save.get("memory_records", []):
+            _insert_memory_record(conn, shadow_sid, record)
         if not isinstance(world, dict):
             return
         location = world.get("location")
@@ -1547,7 +1666,7 @@ def list_saves(user_id: str = DEFAULT_USER_ID) -> list[dict]:
     """列出当前用户的存档摘要，按最近更新排序。"""
     with _conn() as conn:
         rows = conn.execute(
-            "SELECT id, name, turns, transcript, story_card, created_at, updated_at "
+            "SELECT id, name, turns, transcript, story_card, memory_mode, created_at, updated_at "
             "FROM saves WHERE user_id=? ORDER BY updated_at DESC",
             (user_id,),
         ).fetchall()
@@ -1563,6 +1682,7 @@ def list_saves(user_id: str = DEFAULT_USER_ID) -> list[dict]:
             {
                 "id": r["id"],
                 "name": r["name"],
+                "memory_mode": r["memory_mode"],
                 "turns": r["turns"],
                 "preview": preview,
                 "story_card": story_cards.public(json.loads(r["story_card"])),

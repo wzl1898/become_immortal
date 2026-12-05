@@ -144,6 +144,7 @@ def parser():
             command.add_argument("sid", help="存档 ID")
         if operation == ("saves", "create"):
             command.add_argument("--card", default="xiuxian", help="故事卡 ID")
+            command.add_argument("--memory-mode", choices=("rag", "agemem"), default="rag")
             command.add_argument("--name")
         elif operation == ("saves", "rename"):
             command.add_argument("name")
@@ -438,6 +439,7 @@ def local_command(args):
                 args.pattern,
             ],
             cwd=ROOT,
+            env={**os.environ, "DATABASE_URL": ""},
             text=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -587,6 +589,8 @@ def remote_command(client, args, emit):
     body = None
     if operation == ("saves", "create"):
         body = {"story_card_id": args.card, "name": args.name}
+        if args.memory_mode != "rag":
+            body["memory_mode"] = args.memory_mode
     elif method == "POST":
         body = {"sid": args.sid}
         if operation == ("saves", "rename"):

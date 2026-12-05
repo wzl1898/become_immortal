@@ -27,6 +27,8 @@ TABLE_ORDER = (
     "prompt_definitions",
     "prompt_versions",
     "saves",
+    "memory_items",
+    "memory_operations",
     "save_player_location",
     "save_world_time",
     "save_player_knowledge",
@@ -67,7 +69,13 @@ def _source_rows(connection: sqlite3.Connection, table, available: set[str]) -> 
     rows = connection.execute(
         f"SELECT {', '.join(columns)} FROM {table.name}{order_sql}"
     ).fetchall()
-    return [{column: row[column] for column in columns} for row in rows]
+    result = [{column: row[column] for column in columns} for row in rows]
+    if table.name == "saves":
+        for row in result:
+            for key in ("stm", "memory_selection"):
+                if isinstance(row.get(key), str):
+                    row[key] = json.loads(row[key])
+    return result
 
 
 def _table_report(source: sqlite3.Connection) -> tuple[dict, dict[str, list[dict]]]:

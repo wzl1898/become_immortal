@@ -22,6 +22,7 @@ import uuid
 from dataclasses import replace
 
 import constraints
+import agemem
 import embed
 import store
 import story_cards
@@ -158,6 +159,7 @@ def create_session(
     name: str | None = None,
     user_id: str = store.DEFAULT_USER_ID,
     story_card_id: str = story_cards.DEFAULT_CARD_ID,
+    memory_mode: str = "rag",
 ) -> str:
     card = story_cards.get(story_card_id)
     messages = [
@@ -167,7 +169,7 @@ def create_session(
         }
     ]
     sid = store.create(
-        name or card["default_save_name"], messages, user_id, story_card=card
+        name or card["default_save_name"], messages, user_id, story_card=card, memory_mode=memory_mode
     )
     _get(sid)
     return sid
@@ -196,6 +198,9 @@ def _state_from_persisted(session_id: str, data: dict) -> dict:
         "turns": data["turns"],
         "character_state": data.get("character_state", {}),
         "world_memory": data.get("world_memory", []),
+        "memory_mode": data.get("memory_mode", "rag"),
+        "stm": data.get("stm", []),
+        "memory_selection": data.get("memory_selection", []),
         "world_entities": data.get("world_entities", {}) or {},
         "inventory": data.get("inventory", []),
         "director_state": data.get("director_state", {}) or {},
@@ -239,6 +244,10 @@ def _narrative_context_messages(state: dict) -> list[dict]:
     if not stored:
         return []
     messages = [stored[0]]
+    if agemem.enabled(state):
+        if context := agemem.render(state.get("stm", [])):
+            messages.append({"role": "system", "content": "【短期上下文】\n" + context})
+        return messages
     if state.get("stage_summary"):
         messages.append(
             {
@@ -263,7 +272,7 @@ async def _run_character_setting_agent(state: dict, user_input: str) -> dict:
     content = render_prompt(
         'observation/character/user',
         event_core=str(event.get('core') or '（暂无）'),
-        recent_story='\n\n'.join(narrations) or '（暂无）',
+        recent_story=(_story_context(state) if agemem.enabled(state) else '\n\n'.join(narrations)) or '（暂无）',
         user_input=user_input or '（暂无）',
     )
     try:
@@ -303,7 +312,7 @@ async def prepare_opening(session_id: str) -> list[dict]:
     state["_pending_director_prev"] = copy.deepcopy(state.get("director_state") or {})
     try:
         world_context = constraints.director_context(session_id, "")
-        recalled_memories = _compact_memories(state.get("world_memory") or [])
+        recalled_memories = _compact_memories(await agemem.retrieve(state, "新存档开场") if agemem.enabled(state) else state.get("world_memory") or [])
         character_setting = await _run_character_setting_agent(
             state, "（新存档开场，玩家尚未行动）"
         )
@@ -807,6 +816,8 @@ def _fallback_memories(world_memory: list[dict]) -> list[dict]:
 
 def _recall_world_memory(state: dict, query: str) -> list[dict]:
     """按玩家输入与最近场景召回世界记忆。"""
+    if agemem.enabled(state):
+        return state.get("memory_selection", [])
     world_memory = state.get("world_memory") or []
     if not world_memory:
         return []
@@ -909,7 +920,7 @@ def _injection(
     active = hot + recalled
     state["_injected"] = [it["name"] for it in active]
     if memories is None:
-        query = "\n\n".join(p for p in (action or "", _recent_scene(state["transcript"])) if p)
+        query = "\n\n".join(p for p in (action or "", _story_context(state)) if p)
         memories = _recall_world_memory(state, query)
     return (
         _character_state_dossier(state.get("character_state") or {}, _card(state))
@@ -938,9 +949,9 @@ async def prepare_action(session_id: str, action: str) -> list[dict]:
         }
         previous = _dynamic_director_state(state.get("director_state"))
         event_core = ((previous.get("event") or {}).get("core") or "").strip()
-        latest_scene = _latest_scene(state.get("transcript") or [])
+        latest_scene = _story_context(state, latest=True)
         recall_query = "\n\n".join(part for part in (event_core, latest_scene, action) if part)
-        recalled_memories = _recall_world_memory(state, recall_query)
+        recalled_memories = await agemem.retrieve(state, "\n\n".join(part for part in (event_core, action) if part)) if agemem.enabled(state) else _recall_world_memory(state, recall_query)
         event_just_created = _event_requires_new(previous)
         # 无事件过渡轮：上一事件"刚结束"（resolved/abandoned）且尚无孵好的
         # next_event_seed 可消费。此时不同步补生成事件（否则玩家要干等），改走极简
@@ -963,7 +974,7 @@ async def prepare_action(session_id: str, action: str) -> list[dict]:
             event_just_created=event_just_created,
         )
         state["director_state"] = director_state
-        selected_memories = (director_state.get("current_plan") or {}).get("selected_memories") or []
+        selected_memories = recalled_memories if agemem.enabled(state) else (director_state.get("current_plan") or {}).get("selected_memories") or []
         inject = _injection(state, action, selected_memories)
         parts = [
             world_constraints.rstrip(),
@@ -1047,6 +1058,13 @@ def _latest_scene(transcript: list[dict], limit: int = 300) -> str:
     return ""
 
 
+def _story_context(state: dict, *, latest=False, before_turn=None) -> str:
+    if agemem.enabled(state):
+        return agemem.render(state.get("stm", []), before_turn=before_turn)
+    transcript = state.get("transcript") or []
+    return _latest_scene(transcript) if latest else _recent_scene(transcript)
+
+
 def messages_for_inquiry(session_id: str, question: str) -> list[dict]:
     """构造用于"世界记忆"问询的独立消息数组（不复用 GM 历史）。
 
@@ -1054,7 +1072,7 @@ def messages_for_inquiry(session_id: str, question: str) -> list[dict]:
     ReAct 循环中按需调用 search_memory，避免预先塞入无关召回结果。
     """
     state = _get(session_id)
-    scene = _recent_scene(state["transcript"])
+    scene = _story_context(state)
     knowledge = constraints.inquiry_constraints(session_id)
     messages = [
         {
@@ -1080,6 +1098,17 @@ async def run_inquiry_react(
     if state is None:
         raise ValueError("存档不存在")
     messages = messages_for_inquiry(session_id, question)
+    if agemem.enabled(state):
+        memories = await agemem.retrieve(state, question, persist=False)
+        system = messages[0]["content"]
+        start, end = system.index("# 记忆搜索工具（ReAct）"), system.index("# 最终输出")
+        messages[0]["content"] = system[:start] + "根据提供的长期记忆和当前知识边界回答。\n" + system[end:]
+        messages.append({"role": "user", "content": _world_memory_dossier(memories)})
+        raw = await complete_chat(messages, temperature=0.2, max_tokens=INQUIRY_MAX_TOKENS, request_type="inquiry", session_id=session_id, turn=state["turns"])
+        answer = str((_extract_json_object(raw) or {}).get("answer") or "").strip()
+        if not answer:
+            raise ValueError("问询 Agent 未返回 answer")
+        return answer, []
     tool_calls: list[dict] = []
     for _step in range(INQUIRY_REACT_MAX_TOOL_CALLS + 1):
         raw = await complete_chat(
@@ -1165,7 +1194,10 @@ async def commit(
     transcript.append({"role": "narration", "text": assistant_content})
 
     state["turns"] += 1
-    _trim(state)
+    if agemem.enabled(state):
+        agemem.append_turn(state, user_content, _narration_body(assistant_content), state["turns"])
+    else:
+        _trim(state)
     try:
         await reconcile_character_state_from_text(session_id, assistant_content)
     except Exception:  # noqa: BLE001
@@ -1184,7 +1216,10 @@ async def commit(
         constraints.advance_world_time(
             session_id, user_content, _narration_body(assistant_content)
         )
-    store.save_state(session_id, state["messages"], state["transcript"], state["turns"])
+    if agemem.enabled(state):
+        store.save_state(session_id, state["messages"], state["transcript"], state["turns"], stm=state["stm"])
+    else:
+        store.save_state(session_id, state["messages"], state["transcript"], state["turns"])
     store.save_stage_summary(
         session_id, state.get("stage_summary") or "", int(state.get("summary_turn") or 0)
     )
@@ -1200,6 +1235,8 @@ async def commit(
         await _run_durable_postprocessing(
             session_id, user_content, assistant_content, state["turns"]
         )
+    elif agemem.enabled(state):
+        await _run_durable_postprocessing(session_id, user_content, assistant_content, state["turns"])
     else:
         _schedule_memory_extraction(session_id, user_content, assistant_content, state["turns"])
         _schedule_director_audit(session_id, user_content, assistant_content, state["turns"])
@@ -1221,7 +1258,8 @@ async def _run_durable_postprocessing(
         event = ((state or {}).get("director_state") or {}).get("event") or {}
         plan["event_end_condition"] = event.get("end_condition", "")
         plan["event_core"] = event.get("core", "")
-    await _extract_and_store_memory(session_id, user_content, assistant_content, turn)
+    if not agemem.enabled(state or {}):
+        await _extract_and_store_memory(session_id, user_content, assistant_content, turn)
     if isinstance(plan, dict):
         await _run_director_audit(
             session_id, user_content, assistant_content, turn, plan
@@ -1229,6 +1267,8 @@ async def _run_durable_postprocessing(
     await _run_narrative_observer(
         session_id, user_content, assistant_content, turn
     )
+    if agemem.enabled(state or {}):
+        await agemem.maintain(state, "维护本轮已发生的剧情事实和共享短期上下文")
 
 
 async def wait_for_preparation_tasks(session_id: str) -> None:
@@ -1361,7 +1401,7 @@ async def _generate_conflict_guidance(
     if director.get("event_guidance"):
         return
     world_context = constraints.director_context(session_id, "")
-    recent_story = _recent_scene(state.get("transcript") or [])
+    recent_story = _story_context(state)
     recent_events = [
         item for item in (director.get("event_history") or [])
         if isinstance(item, dict)
@@ -2017,7 +2057,7 @@ def _director_stage_messages(
         }),
         world=_stable_json(world_context),
         memories=_stable_json(memory_texts),
-        recent_story=_recent_scene(state.get("transcript") or []) or "（暂无）",
+        recent_story=_story_context(state) or "（暂无）",
         recent_direction=_stable_json({
             "player_action": action,
             "current_event": {
@@ -2413,7 +2453,7 @@ async def _ensure_event_foundation(
             if existing
             else None
         ),
-        recent_story=_recent_scene(state.get('transcript') or []) or '（新存档尚无正文）',
+        recent_story=_story_context(state) or '（新存档尚无正文）',
         action=action,
         guidance=_stable_json(prev.get('event_guidance')),
         character_setting=_stable_json(prev.get('character_setting')),
@@ -2678,7 +2718,7 @@ def _schedule_eventless_event_generation(
         return
     world_context = constraints.director_context(session_id, action)
     recall_query = "\n\n".join(
-        part for part in (action, _recent_scene(state.get("transcript") or [])) if part
+        part for part in (action, _story_context(state)) if part
     )
     memories = _compact_memories(_recall_world_memory(state, recall_query))
     context = _eventless_event_generation_context(state, action, intent)
@@ -2706,7 +2746,7 @@ def _eventless_event_generation_context(state: dict, action: str, intent: dict) 
         'engine/event/next_user',
         action=action or '',
         intent=_stable_json(intent or {}),
-        recent_story=_recent_scene(state.get('transcript') or []) or '（新存档尚无正文）',
+        recent_story=_story_context(state) or '（新存档尚无正文）',
         ended_event=_stable_json(
             {key: event.get(key) for key in ('title', 'core', 'benefit', 'end_condition')}
         ),
@@ -2728,7 +2768,7 @@ def _schedule_causal_foundation(
         key: value for key, value in (state.get("character_state") or {}).items()
         if key != "updated_at"
     }
-    recent_story = _recent_scene(state.get("transcript") or [])
+    recent_story = _story_context(state)
     task = background.track(
         asyncio.create_task(
             _run_causal_foundation(
@@ -2926,6 +2966,12 @@ async def _run_pacing_agent(
 ) -> tuple[dict | None, dict]:
     """Run the pacing Agent through a bounded search-memory ReAct loop."""
     messages = _director_pacing_messages(state, action, prev)
+    if agemem.enabled(state):
+        system = messages[0]["content"]
+        start, end = system.index("# 记忆搜索工具（ReAct）"), system.index("# 最终输出")
+        messages[0]["content"] = system[:start] + system[end:]
+        messages[1]["content"] += "\n\n" + _world_memory_dossier(state.get("memory_selection", []))
+        return await _call_director_agent(messages, "director_pacing", DIRECTOR_PACING_MAX_TOKENS, state.get("session_id"))
     tool_calls: list[dict] = []
     for _step in range(PACING_REACT_MAX_TOOL_CALLS + 1):
         result, meta = await _call_director_agent(
@@ -3035,7 +3081,7 @@ def _director_payoff_messages(
         turn=state['turns'] + 1,
         payoff=_stable_json(prev.get('payoff_state')),
         character=_stable_json(character),
-        recent_story=_recent_scene(state.get('transcript') or []) or '（暂无）',
+        recent_story=_story_context(state) or '（暂无）',
         action=action,
     )
     return [
@@ -3102,7 +3148,7 @@ def _director_pacing_messages(
     content = render_prompt(
         'engine/pacing/user',
         event=_stable_json(complete_event),
-        recent_story=_latest_scene(state.get('transcript') or []) or '（暂无）',
+        recent_story=_story_context(state, latest=True) or '（暂无）',
         action=action,
     )
     return [
@@ -3150,7 +3196,7 @@ def _director_progression_messages(
         memories=_stable_json(memory_texts),
         pacing=_stable_json(pacing),
         previous_state=_stable_json(_compact_director_state(prev)),
-        recent_story=_recent_scene(state.get('transcript') or []) or '（暂无）',
+        recent_story=_story_context(state) or '（暂无）',
         action=action,
     )
     return [
@@ -3203,7 +3249,7 @@ def _director_hook_messages(
                 'ended': plan.get('event_ended'),
             }
         ),
-        recent_story=_recent_scene(state.get('transcript') or []) or '（暂无）',
+        recent_story=_story_context(state) or '（暂无）',
         action=action,
     )
     return [
@@ -3252,7 +3298,7 @@ def _director_skeleton_messages(
             }
         ),
         hook=_stable_json(plan.get('hook')),
-        recent_story=_recent_scene(state.get('transcript') or []) or '（暂无）',
+        recent_story=_story_context(state) or '（暂无）',
         action=action,
     )
     return [
@@ -3995,7 +4041,7 @@ async def _run_director_audit(
         settled_realm = _clean_text(character.get("realm"), 80)
         transcript = (state or {}).get("transcript") or []
         # 开场只有旁白，此后每回合一条玩家行动和一条正文。排除正在审计及之后的回合。
-        recent_story = _recent_scene(transcript[:max(0, 2 * turn - 3)])
+        recent_story = _story_context(state, before_turn=turn) if agemem.enabled(state or {}) else _recent_scene(transcript[:max(0, 2 * turn - 3)])
         messages = _inject_story_seed_messages(
             [
                 {
@@ -4226,7 +4272,7 @@ async def _run_audit_end_progression(
     event_core = str((director.get("event") or {}).get("core") or "").strip()
     recall_query = "\n\n".join(part for part in (
         event_core,
-        _latest_scene(state.get("transcript") or []),
+        _story_context(state, latest=True),
         action,
         evidence,
     ) if part)
@@ -4703,6 +4749,13 @@ def commit_inquiry_memory(session_id: str, question: str, answer: str) -> None:
         "a": answer,
         "ts": time.time(),
     }
+    if agemem.enabled(state):
+        items = state["world_memory"] + [item]
+        if store.save_agemem(session_id, items=items, expected_turn=state["turns"], outside_run=True, expected_items=state["world_memory"]):
+            state["world_memory"] = items
+        else:
+            raise ValueError("存档正在推进或记忆已变化，请重试问询")
+        return
     current = store.append_world_memory(session_id, [item])
     state["world_memory"] = current if current is not None else state["world_memory"] + [item]
 
@@ -4715,6 +4768,12 @@ def delete_world_memory(session_id: str, index: int) -> list[dict] | None:
     world_memory = state["world_memory"]
     if not (0 <= index < len(world_memory)):
         return None
+    if agemem.enabled(state):
+        items = [item for i, item in enumerate(world_memory) if i != index]
+        if not store.save_agemem(session_id, items=items, expected_turn=state["turns"], outside_run=True, expected_items=state["world_memory"]):
+            return None
+        state["world_memory"] = items
+        return items
     world_memory.pop(index)
     store.save_world_memory(session_id, world_memory)
     return world_memory
