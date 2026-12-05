@@ -1831,6 +1831,55 @@ class StageGuidanceTests(unittest.TestCase):
         finally:
             game._CACHE.pop(sid, None)
 
+    def test_audit_completes_stage_before_event_budget_is_exhausted(self):
+        sid = "early-stage-audit-test"
+        goal = "独立运转《引气诀》周天"
+        plan = {
+            "plan_id": "early-plan", "event_id": "event-1",
+            "stage": {"goal": goal, "event_budget": 3},
+            "stage_generation": "early-generation",
+        }
+        prose = "你自行运转《引气诀》一周天，气机稳沉丹田。"
+        for stage_only in (False, True):
+            with self.subTest(stage_only=stage_only):
+                event = _event(status="resolved" if stage_only else "active", turns=2)
+                if stage_only:
+                    event["ended_turn"] = 5
+                    event["stage_generation"] = "early-generation"
+                state = {
+                    "turns": 6, "character_state": {}, "transcript": [],
+                    "director_state": {
+                        "event": event, "current_plan": None if stage_only else plan,
+                        "stage": {"goal": goal, "event_budget": 2},
+                        "stage_generation": "early-generation",
+                        "next_event_seed": {"title": "旧事件"},
+                        "next_event_stage": {"goal": goal, "event_budget": 2},
+                    },
+                }
+                snapshot = game._director_audit_snapshot(state)
+
+                async def fake_complete(*args, **kwargs):
+                    return json.dumps({
+                        "fulfilled": True, "event_end_reached": False,
+                        "result": "success", "stage_evidence": prose,
+                    }, ensure_ascii=False)
+
+                with patch.dict(game._CACHE, {sid: state}), patch.object(
+                    game, "complete_chat", fake_complete
+                ), patch.object(game.store, "save_director_state"), patch.object(
+                    game.store, "save_opportunity_reward_binding"
+                ):
+                    asyncio.run(game._run_director_audit(sid, "练功", prose, 6, snapshot))
+                director = state["director_state"]
+                self.assertIsNone(director["stage"])
+                self.assertIsNone(director["next_event_seed"])
+                self.assertIsNone(director["next_event_stage"])
+                self.assertEqual(director["stage_history"][-1]["event_budget"], 2)
+                self.assertEqual(director["stage_history"][-1]["result"], "completed")
+                self.assertEqual(director["event"]["status"], "resolved")
+                self.assertEqual(director["event"]["ended_turn"], 5 if stage_only else 6)
+                self.assertTrue(game._event_requires_new(director))
+
     def test_breakthrough_stage_requires_matching_reconciled_realm(self):
         sid = "stage-realm-audit-test"
         goal = "依《引气诀》将修为从炼气一层推进至炼气二层"

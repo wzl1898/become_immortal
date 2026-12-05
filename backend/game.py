@@ -1006,8 +1006,8 @@ async def _prepare_action_eventless(
     - 判完意图后，以「玩家输入+意图」为主异步孵化下一事件（下一轮生效）。
     - 正文只吃「世界约束 + 主角档案 + 玩家输入」，不拼事件模型/导演骨架，
       不受刚结束事件影响。
-    - current_plan 置 None：使 commit 的 _finalize_director_state / _schedule_director_audit
-      因 plan 缺失安全早退，本轮不误改已结束事件、不跑审计。event 保留原样（已 resolved）。
+    - current_plan 置 None，event 保留原样（已 resolved）。
+      若仍有阶段目标，回合后审计只检查阶段是否已经完成。
     """
     session_id = state.get("session_id")
     pacing_result, _pacing_meta = await _run_pacing_agent(state, action, previous)
@@ -1253,13 +1253,7 @@ async def _run_durable_postprocessing(
 ) -> None:
     """Run every state-affecting postprocessor before a Temporal CAS commit."""
     state = _CACHE.get(session_id)
-    plan = copy.deepcopy(
-        ((state or {}).get("director_state") or {}).get("current_plan")
-    )
-    if isinstance(plan, dict):
-        event = ((state or {}).get("director_state") or {}).get("event") or {}
-        plan["event_end_condition"] = event.get("end_condition", "")
-        plan["event_core"] = event.get("core", "")
+    plan = _director_audit_snapshot(state)
     if not agemem.enabled(state or {}):
         await _extract_and_store_memory(session_id, user_content, assistant_content, turn)
     if isinstance(plan, dict):
@@ -4001,6 +3995,25 @@ def _finalize_director_state(state: dict, assistant_content: str) -> None:
     state["director_state"] = director
 
 
+def _director_audit_snapshot(state: dict | None) -> dict | None:
+    director = (state or {}).get("director_state") or {}
+    plan = director.get("current_plan")
+    if isinstance(plan, dict):
+        snapshot = copy.deepcopy(plan)
+        event = director.get("event") or {}
+        snapshot["event_end_condition"] = event.get("end_condition", "")
+        snapshot["event_core"] = event.get("core", "")
+        return snapshot
+    stage = _normalize_stage(director.get("stage"))
+    if stage:
+        return {
+            "stage": stage,
+            "stage_generation": director.get("stage_generation"),
+            "stage_only": True,
+        }
+    return None
+
+
 def _schedule_director_audit(
     session_id: str,
     user_content: str | None,
@@ -4008,13 +4021,9 @@ def _schedule_director_audit(
     turn: int,
 ) -> None:
     state = _CACHE.get(session_id)
-    plan = (state or {}).get("director_state", {}).get("current_plan")
-    if not isinstance(plan, dict):
+    snapshot = _director_audit_snapshot(state)
+    if snapshot is None:
         return
-    snapshot = json.loads(json.dumps(plan, ensure_ascii=False))
-    event = (state or {}).get("director_state", {}).get("event") or {}
-    snapshot["event_end_condition"] = event.get("end_condition", "")
-    snapshot["event_core"] = event.get("core", "")
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
@@ -4076,8 +4085,11 @@ async def _run_director_audit(
         )
         result = _extract_json_object(raw) or {}
         stage_snapshot = _normalize_stage(plan.get("stage"))
-        final_stage_event = bool(stage_snapshot and stage_snapshot["event_budget"] == 1)
-        realm_target = _stage_realm_target(stage_snapshot["goal"]) if final_stage_event else ""
+        stage_only = bool(plan.get("stage_only"))
+        final_stage_event = bool(
+            stage_snapshot and stage_snapshot["event_budget"] == 1 and not stage_only
+        )
+        realm_target = _stage_realm_target(stage_snapshot["goal"]) if stage_snapshot else ""
         agent_event_end_reached = bool(
             result.get("event_end_reached", result.get("end_condition_met", False))
         )
@@ -4086,9 +4098,11 @@ async def _run_director_audit(
             stage_result = ""
         stage_quote = _clean_text(result.get("stage_evidence"), 240)
         stage_end_verified = bool(
-            final_stage_event
-            and agent_event_end_reached
-            and stage_result
+            stage_snapshot
+            and (
+                stage_result == "success"
+                or (final_stage_event and agent_event_end_reached and stage_result == "fail")
+            )
             and stage_quote
             and (stage_quote in _narration_body(assistant_content) or stage_quote in recent_story)
             and (stage_result != "success" or not realm_target or settled_realm == realm_target)
@@ -4100,7 +4114,9 @@ async def _run_director_audit(
             "payoff_triggered": bool(
                 result.get("payoff_triggered", result.get("payoff_delivered", False))
             ),
-            "event_end_reached": stage_end_verified if final_stage_event else agent_event_end_reached,
+            "event_end_reached": (
+                stage_end_verified or (not final_stage_event and not stage_only and agent_event_end_reached)
+            ),
             "agent_event_end_reached": agent_event_end_reached,
             "evidence": _clean_text(result.get("evidence"), 360),
             "result": stage_result if stage_end_verified else "",
@@ -4118,7 +4134,10 @@ async def _run_director_audit(
             return
         director = _dynamic_director_state(state.get("director_state"))
         current = director.get("current_plan") or {}
-        plan_is_current = current.get("plan_id") == plan.get("plan_id")
+        plan_is_current = not stage_only and current.get("plan_id") == plan.get("plan_id")
+        stage_only_is_current = stage_only and not current and (
+            director.get("stage_generation") == plan.get("stage_generation")
+        )
         # Event-plan mutations require the current plan. Stage settlement below
         # uses its own generation identity so a fast next action cannot erase a
         # valid completion from the preceding narrative.
@@ -4128,10 +4147,10 @@ async def _run_director_audit(
         ):
             audit["event_end_reached"] = True
             audit["event_end_source"] = "progression"
-        if plan_is_current:
+        if plan_is_current or stage_only_is_current:
             director["last_audit"] = audit
         outputs = director.get("agent_outputs") if isinstance(director.get("agent_outputs"), dict) else {}
-        if plan_is_current:
+        if plan_is_current or stage_only_is_current:
             director["agent_outputs"] = {
                 **outputs,
                 "audit": {
@@ -4141,7 +4160,8 @@ async def _run_director_audit(
                     "output": result,
                 },
             }
-            director["needs_repair"] = not audit["fulfilled"]
+            if plan_is_current:
+                director["needs_repair"] = not audit["fulfilled"]
         event = director.get("event") if isinstance(director.get("event"), dict) else None
         if plan_is_current and event and event.get("id") == plan.get("event_id"):
             viewpoint = _clean_markdown(
@@ -4181,8 +4201,7 @@ async def _run_director_audit(
         ):
             active_stage = _normalize_stage(director.get("stage"))
             if active_stage and active_stage.get("goal") == stage_snapshot.get("goal"):
-                # The final event ending is the stage boundary. The existing
-                # audit LLM only classifies that fixed boundary as success/fail.
+                # A verified goal can settle before the remaining event budget is used.
                 result_key = "completed" if audit["result"] == "success" else "failed"
                 history = _normalize_stage_history(director.get("stage_history"))
                 history.append({
@@ -4198,9 +4217,13 @@ async def _run_director_audit(
                 director["next_event_seed"] = None
                 director["next_event_stage"] = None
                 audit["stage_result"] = result_key
-                if event and event.get("id") == plan.get("event_id"):
-                    event["status"] = "resolved"
-                    event["ended_turn"] = turn
+                if event and (
+                    event.get("id") == plan.get("event_id")
+                    or event.get("stage_generation") == audited_generation
+                ):
+                    if event.get("status") not in {"resolved", "abandoned"}:
+                        event["status"] = "resolved"
+                        event["ended_turn"] = turn
                     event.pop("stage_snapshot", None)
                     event.pop("stage_generation", None)
                     director["event"] = event
@@ -4310,6 +4333,7 @@ def _compact_audit_plan(plan: dict) -> dict:
         "event_core": plan.get("event_core"),
         "event_end_condition": plan.get("event_end_condition"),
         "stage": stage,
+        **({"stage_only": True} if plan.get("stage_only") else {}),
         "stage_generation": _clean_text(plan.get("stage_generation"), 64),
         "beats": plan.get("beats") or [],
         "selected_fact_ids": [
