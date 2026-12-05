@@ -417,6 +417,28 @@ def _split_top_level(val: str) -> list[str]:
     return parts
 
 
+def _validated_state_evidence(body: str, quote) -> str:
+    """Verify literal evidence fragments, allowing omitted text and layout whitespace."""
+    fragments = quote if isinstance(quote, list) else [quote]
+    if not fragments or not all(isinstance(fragment, str) for fragment in fragments):
+        return ""
+    normalized_body = re.sub(r"\s+", "", body)
+    position = 0
+    verified = []
+    for fragment in fragments:
+        for part in re.split(r"…+|\.{3,}", fragment):
+            part = part.strip()
+            if not part:
+                continue
+            normalized_part = re.sub(r"\s+", "", part)
+            index = normalized_body.find(normalized_part, position)
+            if index < 0:
+                return ""
+            position = index + len(normalized_part)
+            verified.append(part)
+    return "……".join(verified)
+
+
 async def reconcile_character_state_from_text(
     session_id: str, assistant_content: str
 ) -> dict:
@@ -453,10 +475,15 @@ async def reconcile_character_state_from_text(
     for key in fields:
         value = proposed.get(key)
         quote = evidence.get(key)
-        if isinstance(value, str) and value.strip() and value.strip() != str(current.get(key) or "").strip() \
-                and isinstance(quote, str) and quote.strip() and quote.strip() in body:
-            updates[key] = value.strip()
-            clean_evidence[key] = quote.strip()[:360]
+        if not isinstance(value, str) or not value.strip() or value.strip() == str(current.get(key) or "").strip():
+            continue
+        verified = _validated_state_evidence(body, quote)
+        if not verified:
+            _LOG.warning("state_reconcile rejected unsupported evidence for %s turn %s field %s",
+                         session_id, state.get("turns"), key)
+            continue
+        updates[key] = value.strip()
+        clean_evidence[key] = verified[:360]
     merged = dict(current)
     merged.update(updates)
     merged["turn"] = int(state.get("turns") or 0)
