@@ -1218,10 +1218,11 @@ async def commit(
         constraints.advance_world_time(
             session_id, user_content, _narration_body(assistant_content)
         )
-    if agemem.enabled(state):
-        store.save_state(session_id, state["messages"], state["transcript"], state["turns"], stm=state["stm"])
-    else:
-        store.save_state(session_id, state["messages"], state["transcript"], state["turns"])
+    store.save_state(
+        session_id, state["messages"], state["transcript"], state["turns"],
+        stm=state["stm"] if agemem.enabled(state) else None,
+        queue_judge=not durable_postprocessing,
+    )
     store.save_stage_summary(
         session_id, state.get("stage_summary") or "", int(state.get("summary_turn") or 0)
     )

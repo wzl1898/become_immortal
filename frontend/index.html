@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>故事引擎</title>
-  <link rel="stylesheet" href="style.css?v=stage-display-1" />
+  <link rel="stylesheet" href="style.css?v=narrative-judge-1" />
 </head>
 <body>
   <main id="user-gate" class="user-gate">
@@ -71,6 +71,11 @@
       </div>
       <div id="status-body" class="status-body"></div>
       <p class="status-empty">等待故事开始</p>
+      <section id="narrative-judgments" class="narrative-judgments hidden" aria-labelledby="narrative-judgments-title">
+        <h3 id="narrative-judgments-title" class="status-subhead">剧情矛盾检查</h3>
+        <p id="narrative-judgments-status" class="judgment-status" role="status"></p>
+        <div id="narrative-judgments-list" class="judgment-list"></div>
+      </section>
     </aside>
 
     <aside id="trace-panel" class="trace-panel empty" aria-label="Agent 实时 Trace">
@@ -175,6 +180,6 @@
     </form>
   </div>
 
-  <script src="app.js?v=temporal-runs-1"></script>
+  <script src="app.js?v=narrative-judge-1"></script>
 </body>
 </html>

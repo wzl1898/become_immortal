@@ -973,6 +973,9 @@ async def commit_shadow(run_id: str, shadow_sid: str) -> dict:
             )
         )
         await _copy_shadow_tables(connection, shadow_sid, run["sid"])
+        await connection.execute(db.narrative_judgments.insert().values(
+            save_id=run["sid"], turn=run["target_turn"], queued_at=now,
+        ))
         await connection.execute(
             update(db.execution_runs)
             .where(db.execution_runs.c.id == run_id)
