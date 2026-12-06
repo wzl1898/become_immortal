@@ -77,6 +77,7 @@ docker compose up -d
 | `LLM_TEMPERATURE` | 采样温度，叙事建议 0.8~1.0 | `0.9` |
 | `LLM_MAX_TOKENS` | 单次回复最大 token | `2048` |
 | `MEMORY_LLM_*` | AgeMem 记忆 Agent 配置，默认继承主模型 | 未设置 |
+| `JUDGE_LLM_*` | 剧情矛盾检查的模型配置，默认继承主模型 | 未设置 |
 | `AGEMEM_CONTEXT_CHARS` | 共享 STM 文本预算，默认 6000 字符 | `6000` |
 | `DIRECTOR_LLM_*` | 可选的独立导演模型配置；协议、地址、Key、模型默认继承主模型 | 未设置 |
 | `DIRECTOR_EVENT_MAX_TOKENS` | 事件 Agent 结构化输出上限 | `350` |

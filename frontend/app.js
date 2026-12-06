@@ -25,6 +25,9 @@ const tracePanel = document.getElementById("trace-panel");
 const traceList = document.getElementById("trace-list");
 const traceLiveState = document.getElementById("trace-live-state");
 const statusBodyEl = document.getElementById("status-body");
+const judgmentPanel = document.getElementById("narrative-judgments");
+const judgmentStatus = document.getElementById("narrative-judgments-status");
+const judgmentList = document.getElementById("narrative-judgments-list");
 const loreBtn = document.getElementById("lore-btn");
 const loreDrawer = document.getElementById("lore-drawer");
 const loreClose = document.getElementById("lore-close");
@@ -185,6 +188,7 @@ let currentGeneration = null;
 let traceCursor = 0;
 let traceRefreshActive = false;
 let traceSession = null;
+let judgmentView = null;
 const agentTraces = new Map();
 let worldMemory = []; // 世界记忆，含 qa 与自动提取的长期事实
 let worldState = null; // 世界约束 Agent 的实时状态：位置 + 主角知识视野
@@ -263,6 +267,7 @@ const LLM_REQUEST_LABELS = {
   memory_extract: "记忆提取",
   memory_retrieve: "记忆检索",
   memory_maintain: "记忆维护",
+  narrative_judge: "剧情矛盾检查",
   director_audit: "执行审计",
   narrative_observer: "观察层",
   guidance_conflict: "引导层",
@@ -332,10 +337,85 @@ function setBusy(state) {
 }
 
 function setCurrent(sid, name) {
+  const changed = sid !== (judgmentView?.sid ?? null);
   if (sid !== traceSession) resetAgentTraces(sid);
   sessionId = sid;
   currentName = name || "";
   saveNameEl.textContent = currentName ? `《${currentName}》` : "";
+  if (changed) resetJudgments(sid);
+}
+
+function resetJudgments(sid) {
+  if (judgmentView) {
+    clearTimeout(judgmentView.timer);
+    judgmentView.controller.abort();
+  }
+  judgmentView = sid ? { sid, controller: new AbortController(), expectedTurn: 0, rendered: "" } : null;
+  judgmentList.replaceChildren();
+  judgmentStatus.textContent = "";
+  judgmentPanel.classList.toggle("hidden", !sid);
+  if (judgmentView) refreshJudgments(judgmentView);
+}
+
+function renderJudgments(judgments) {
+  const openTurns = new Set([...judgmentList.querySelectorAll("details[open]")].map((row) => row.dataset.turn));
+  const scrollTop = judgmentList.scrollTop;
+  const rows = judgments.map((judgment) => {
+    const label = `第 ${judgment.turn} 轮 · `;
+    if (judgment.status === "pending") return makeTextElement("p", "judgment-row", label + "后台检查中");
+    if (judgment.status === "failed") return makeTextElement("p", "judgment-row", label + "检查失败");
+    if (judgment.status === "no_history") return makeTextElement("p", "judgment-row", label + "无历史可核对");
+    if (!judgment.has_conflict) return makeTextElement("p", "judgment-row", label + "未发现矛盾");
+
+    const details = document.createElement("details");
+    details.className = "judgment-row judgment-conflict";
+    details.dataset.turn = String(judgment.turn);
+    details.open = openTurns.has(details.dataset.turn);
+    details.append(makeTextElement("summary", "", label + `发现 ${judgment.conflicts.length} 处矛盾`));
+    for (const conflict of judgment.conflicts) {
+      const finding = document.createElement("div");
+      finding.className = "judgment-finding";
+      finding.append(
+        makeTextElement("p", "judgment-reason", `${conflict.type} · ${conflict.reason}`),
+        makeTextElement("p", "", `第 ${conflict.historical_turn} 轮「${conflict.historical_evidence}」`),
+        makeTextElement("p", "", `本轮「${conflict.current_evidence}」`),
+      );
+      details.append(finding);
+    }
+    return details;
+  });
+  judgmentList.replaceChildren(...rows);
+  judgmentList.scrollTop = scrollTop;
+}
+
+async function refreshJudgments(view) {
+  if (view.loading) return;
+  clearTimeout(view.timer);
+  view.loading = true;
+  let pollAgain = false;
+  try {
+    const { judgments } = await fetchJSON(`/api/narrative-judgments?sid=${encodeURIComponent(view.sid)}`, {
+      signal: view.controller.signal,
+    });
+    if (judgmentView !== view) return;
+    const serialized = JSON.stringify(judgments);
+    const latestTurn = judgments[0]?.turn || 0;
+    pollAgain = latestTurn < view.expectedTurn || judgments.some((row) => row.status === "pending");
+    judgmentStatus.textContent = latestTurn < view.expectedTurn ? "等待后台检查" : judgments.length ? "" : "暂无检查结果";
+    if (view.rendered !== serialized) {
+      view.rendered = serialized;
+      renderJudgments(judgments);
+    }
+  } catch (_) {
+    if (judgmentView !== view) return;
+    judgmentStatus.textContent = "检查结果暂不可用";
+    pollAgain = true;
+  } finally {
+    view.loading = false;
+    if (judgmentView === view && pollAgain) {
+      view.timer = setTimeout(() => refreshJudgments(view), 2000);
+    }
+  }
 }
 
 function resetAgentTraces(sid) {
@@ -710,6 +790,10 @@ async function narrate(url, options = {}, pendingAction = null) {
     if (done && done.director_state) renderDirector(done.director_state, done.character_state?.turn || 0);
     if (done && Number.isInteger(done.turn)) saveTurn = done.turn;
     if (done && Number.isInteger(done.version)) saveVersion = done.version;
+    if (done && judgmentView) {
+      judgmentView.expectedTurn = saveTurn;
+      refreshJudgments(judgmentView);
+    }
     return done;
   } catch (e) {
     block.remove();

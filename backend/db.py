@@ -68,6 +68,22 @@ saves = _table(
 Index("idx_saves_user_updated", saves.c.user_id, saves.c.updated_at.desc())
 
 
+narrative_judgments = _table(
+    "narrative_judgments",
+    Column("save_id", String(64), ForeignKey("saves.id", ondelete="CASCADE"), primary_key=True),
+    Column("turn", Integer, primary_key=True),
+    Column("queued_at", Float, nullable=False),
+    Column("lease_until", Float, nullable=False, server_default="0"),
+    Column("result", JSON_PAYLOAD),
+)
+Index(
+    "idx_narrative_judgments_pending",
+    narrative_judgments.c.queued_at,
+    sqlite_where=narrative_judgments.c.result.is_(None),
+    postgresql_where=narrative_judgments.c.result.is_(None),
+)
+
+
 memory_items = _table(
     "memory_items",
     Column("save_id", String(64), ForeignKey("saves.id", ondelete="CASCADE"), primary_key=True),

@@ -77,6 +77,8 @@ class RunStoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.store.load(self.sid)["turns"], 0)
 
     async def test_commit_wins_then_cancel_returns_conflict(self):
+        import narrative_judge
+
         run, _ = await self._reserve()
         await self.run_store.mark_run_started(run["id"])
         shadow = f"shadow:{run['id']}"
@@ -89,6 +91,8 @@ class RunStoreTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(result["version"], 1)
         self.assertEqual(self.store.load(self.sid)["transcript"], transcript)
+        self.assertEqual(await narrative_judge.list_recent(self.sid), [{"turn": 1, "status": "pending"}])
+        self.assertEqual(await narrative_judge.list_recent(shadow), [])
         self.assertEqual(result["world_state"]["location"]["location_name"], "白石村")
         with self.assertRaises(self.run_store.AlreadyCommitted):
             await self.run_store.cancel_run(run["id"], user_id="default")

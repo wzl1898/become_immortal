@@ -33,6 +33,7 @@ from pydantic import BaseModel  # noqa: E402
 import game  # noqa: E402
 import story_cards  # noqa: E402
 import background  # noqa: E402
+import narrative_judge  # noqa: E402
 import run_store  # noqa: E402
 import store  # noqa: E402
 import temporal_service  # noqa: E402
@@ -52,10 +53,14 @@ async def _startup() -> None:
     game.init()
     await run_store.init()
     await temporal_service.startup()
+    app.state.narrative_judge_task = asyncio.create_task(narrative_judge.run(), name="narrative-judge")
 
 
 @app.on_event("shutdown")
 async def _shutdown() -> None:
+    task = app.state.narrative_judge_task
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
     await temporal_service.shutdown()
 
 FRONTEND_DIR = os.path.join(os.path.dirname(__file__), "..", "frontend")
@@ -115,6 +120,7 @@ def _narrate(messages: list[dict], sid: str, user_content: str | None):
     async def _done(text: str) -> dict:
         await game.commit(sid, user_content, text)
         return {
+            "turn": game.get_turns(sid),
             "character_state": game.get_character_state(sid) or {},
             "inventory": game.get_inventory(sid) or [],
             "world_state": game.get_world_state(sid) or {},
@@ -661,6 +667,12 @@ async def action_legacy(
         base_turn=base_turn,
         base_version=base_version,
     )
+
+
+@app.get("/api/narrative-judgments")
+async def narrative_judgments(sid: str, user_id: str = Header(alias="X-User-ID")):
+    _require_owned(sid, _user_id(user_id))
+    return {"judgments": await narrative_judge.list_recent(sid)}
 
 
 @app.get("/api/character-state")

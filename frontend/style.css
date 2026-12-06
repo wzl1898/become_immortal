@@ -220,8 +220,24 @@ html, body {
 }
 .status-panel.collapsed .status-title,
 .status-panel.collapsed .status-body,
-.status-panel.collapsed .status-empty { display: none; }
+.status-panel.collapsed .status-empty,
+.status-panel.collapsed .narrative-judgments { display: none; }
 .status-panel.collapsed .status-toggle { transform: rotate(180deg); }
+
+.narrative-judgments { flex: none; min-width: 0; margin-top: 6px; }
+.narrative-judgments .status-subhead { margin: 0 0 3px; font-weight: normal; }
+.judgment-status, .judgment-row { margin: 0; font-size: 12px; color: var(--muted); }
+.judgment-status:empty { display: none; }
+.judgment-list {
+  max-height: min(200px, 28vh);
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+}
+.judgment-conflict > summary { cursor: pointer; color: var(--accent-soft); }
+.judgment-finding { margin: 4px 0 6px; padding-inline-start: 8px; border-inline-start: 2px solid #3a414c; }
+.judgment-finding p { margin: 2px 0; }
+.judgment-reason { color: var(--ink); }
 
 /* 窄屏（放不下侧栏）：收进正文流顶部，横向铺开 */
 @media (max-width: 1300px) {
@@ -323,6 +339,12 @@ html, body {
   .trace-list { flex-direction: column; overflow-x: hidden; overflow-y: auto; }
   .trace-bubble, .trace-bubble[open] { width: auto; }
   .trace-output { max-height: 300px; }
+}
+
+@media (min-width: 1301px) and (max-width: 1500px) {
+  .status-panel { left: 20px; }
+  .app { margin-left: 256px; margin-right: 396px; }
+  .trace-panel { right: 20px; }
 }
 
 @media (max-width: 1099px) {

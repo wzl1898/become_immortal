@@ -280,6 +280,12 @@ def init() -> None:
         conn.execute("""CREATE TABLE IF NOT EXISTS memory_operations (
             save_id TEXT NOT NULL REFERENCES saves(id) ON DELETE CASCADE,
             id TEXT NOT NULL, turn INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY (save_id, id))""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS narrative_judgments (
+            save_id TEXT NOT NULL REFERENCES saves(id) ON DELETE CASCADE,
+            turn INTEGER NOT NULL, queued_at REAL NOT NULL, lease_until REAL NOT NULL DEFAULT 0,
+            result JSON, PRIMARY KEY (save_id, turn))""")
+        conn.execute("""CREATE INDEX IF NOT EXISTS idx_narrative_judgments_pending
+            ON narrative_judgments(queued_at) WHERE result IS NULL""")
         _init_world_tables(conn)
         _migrate_story_cards(conn)
         _migrate_lore_to_world_memory(conn)
@@ -937,10 +943,13 @@ def upsert_knowledge(
         )
 
 
-def save_state(sid: str, messages: list[dict], transcript: list[dict], turns: int, *, stm=None) -> None:
+def save_state(
+    sid: str, messages: list[dict], transcript: list[dict], turns: int, *,
+    stm=None, queue_judge: bool = False,
+) -> None:
     """覆盖写入某存档的当前状态（每手落盘）。"""
     with _conn() as conn:
-        conn.execute(
+        saved = conn.execute(
             "UPDATE saves SET messages=?, transcript=?, turns=?, updated_at=? WHERE id=?",
             (
                 json.dumps(messages, ensure_ascii=False),
@@ -953,6 +962,11 @@ def save_state(sid: str, messages: list[dict], transcript: list[dict], turns: in
 
         if stm is not None:
             conn.execute("UPDATE saves SET stm=? WHERE id=?", (_json_value(stm), sid))
+        if queue_judge and saved.rowcount:
+            conn.execute(
+                "INSERT OR IGNORE INTO narrative_judgments (save_id, turn, queued_at) VALUES (?,?,?)",
+                (sid, turns, time.time()),
+            )
 
 
 def save_stage_summary(sid: str, summary: str, summary_turn: int) -> None:

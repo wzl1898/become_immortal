@@ -48,6 +48,7 @@ sid=$(python3 -c 'import json; print(json.load(open("/tmp/new-story.json"))["ses
 | `memory list SID` | 世界记忆 |
 | `memory delete SID INDEX` | 按刚读取的列表下标删除一条记忆，下标从 0 开始 |
 | `director show SID` | 引导、观察、事件、因果、视角、钩子、爽点、执行审计等导演状态 |
+| `judgments SID` | 最近 20 轮剧情矛盾检查状态和原文证据 |
 | `traces SID [--turn N] [--content] [--after CURSOR] [--limit N]` | Agent Trace 与增量游标；指定回合时自动带正文 |
 | `metrics SID [--limit N]` | 模型请求状态和耗时 |
 | `tokens SID` | 模型 token 总量与 Agent 分组统计 |
