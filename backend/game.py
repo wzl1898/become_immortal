@@ -2641,6 +2641,18 @@ async def _run_next_event_generation(
     world_context: dict | None = None,
     memories: list[dict] | None = None,
 ) -> None:
+    # The observer and the next-event task are both started after a committed
+    # turn.  Let the observer finish first so a newly reached no-conflict
+    # threshold can install event_guidance before the event Agent is called.
+    observer_tasks = [
+        task
+        for task, info in list(background._TASKS.items())
+        if info.get("session_id") == session_id
+        and info.get("kind") == "narrative_observer"
+        and not task.done()
+    ]
+    if observer_tasks:
+        await asyncio.gather(*observer_tasks, return_exceptions=True)
     state = _CACHE.get(session_id)
     if not state:
         return

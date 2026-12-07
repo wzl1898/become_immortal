@@ -427,6 +427,64 @@ class DirectorPlanTests(unittest.TestCase):
         finally:
             game._CACHE.pop(sid, None)
 
+    def test_next_event_waits_for_observer_guidance(self):
+        sid = "next-event-guidance-race-test"
+        state = {
+            "session_id": sid,
+            "turns": 14,
+            "character_state": {},
+            "director_state": {
+                **_director(status="resolved"),
+                "stage": {"goal": "查明旧纸片来历", "event_budget": 2},
+            },
+        }
+        game._CACHE[sid] = state
+        observer_release = asyncio.Event()
+        event_started = asyncio.Event()
+
+        async def observer():
+            await observer_release.wait()
+            state["director_state"]["event_guidance"] = {
+                "conflict_seed": "钱六要求主角说明药料去向"
+            }
+
+        async def fake_complete(messages, *args, **kwargs):
+            self.assertEqual(kwargs["request_type"], "director_event")
+            event_started.set()
+            self.assertIn("【引导层事件引导】", messages[0]["content"])
+            self.assertIn("钱六要求主角说明药料去向", messages[0]["content"])
+            return json.dumps({
+                "title": "药料账目疑云",
+                "core": "药料去向需要当面核清",
+                "benefit": "获得药料账目的可靠信息",
+                "end_condition": "药料去向得到明确核对",
+            }, ensure_ascii=False)
+
+        async def scenario():
+            observer_task = game.background.track(
+                asyncio.create_task(observer()), sid, "narrative_observer"
+            )
+            generation_task = asyncio.create_task(
+                game._run_next_event_generation(sid, "查问药料")
+            )
+            await asyncio.sleep(0)
+            self.assertFalse(event_started.is_set())
+            observer_release.set()
+            await generation_task
+            await observer_task
+
+        try:
+            with patch.object(game, "complete_chat", fake_complete), patch.object(
+                game.constraints, "director_context", return_value=_context()
+            ), patch.object(game.store, "save_director_state"):
+                asyncio.run(scenario())
+            self.assertEqual(
+                state["director_state"]["next_event_seed"]["title"], "药料账目疑云"
+            )
+        finally:
+            game._CACHE.pop(sid, None)
+            game._NEXT_EVENT_TASKS.pop(sid, None)
+
     def test_new_event_rebuilds_causal_and_viewpoint_models(self):
         sid = "new-event-causal-refresh-test"
         previous = _director(status="resolved", turns=3)
